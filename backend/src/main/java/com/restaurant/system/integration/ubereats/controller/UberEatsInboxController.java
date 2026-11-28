@@ -101,19 +101,16 @@ public class UberEatsInboxController {
         var zone = java.time.ZoneId.of(config.businessTimeZone);
         var today = java.time.LocalDate.now(zone);
         var day = UberEatsInboxDay.of(today, zone, java.time.ZoneId.systemDefault());
-        return ApiResponse.success(
-                orders
-                        .todayInbox(
-                                config.environment,
-                                storeId,
-                                day.start(),
-                                day.end(),
-                                day.createdStart(),
-                                day.createdEnd(),
-                                PageRequest.of(0, 200))
-                        .stream()
-                        .map(this::view)
-                        .toList());
+        var rows = orders.todayInbox(
+                config.environment,
+                storeId,
+                day.start(),
+                day.end(),
+                day.createdStart(),
+                day.createdEnd(),
+                PageRequest.of(0, 200));
+        var printStates = kitchen.states(storeId, rows);
+        return ApiResponse.success(rows.stream().map(row -> view(row, printStates.get(row))).toList());
     }
 
     @PostMapping("/orders/{id}/accept")
@@ -233,9 +230,13 @@ public class UberEatsInboxController {
         return ApiResponse.success(menu.choices(catalog, item));
     }
 
-    @SuppressWarnings("unchecked")
     private InboxOrder view(UberEatsOrder row) {
-        var print = kitchen.state(row);
+        return view(row, kitchen.state(row));
+    }
+
+    @SuppressWarnings("unchecked")
+    private InboxOrder view(UberEatsOrder row, UberEatsKitchenView.State print) {
+        var content = kitchen.content(row);
         return new InboxOrder(
                 row.id,
                 print.status(),
@@ -256,9 +257,9 @@ public class UberEatsInboxController {
                 com.restaurant.system.printing.renderer.ExternalOrderReceiptHeader.kitchenLabel(
                         row.customerDisplayName, row.displayId),
                 row.releasedAt,
-                kitchen.mappedItems(row),
+                content.mappedItems(),
                 print.grab(),
                 print.hotKitchen(),
-                row.acceptedObservedAt, kitchen.rawItems(row), kitchen.orderNote(row));
+                row.acceptedObservedAt, content.rawItems(), content.orderNote());
     }
 }

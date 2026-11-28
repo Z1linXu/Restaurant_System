@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   LOCAL_DRAFT_UPDATED_EVENT,
   listLocalDraftsForScope,
@@ -13,41 +13,22 @@ import {
   isActiveOfflineOrderState,
   type OfflineOrderBadge,
 } from './offlineOrderStatus'
-import { fetchOrderDetail } from '../../services/orderService'
+import { fetchOrderReconciliationStatuses } from '../../services/orderService'
 import {
   collectServerOrderIds,
-  finalizeOfflineOrderRecords,
-  terminalLocalStateForServerStatus,
+  finalizeOfflineOrderRecordsForStatuses,
 } from '../../offline/orderLifecycle'
 
 function itemCount(items: Array<{ quantity: number }>) {
   return items.reduce((total, item) => total + item.quantity, 0)
 }
 
-export const OFFLINE_RECONCILIATION_CONCURRENCY = 3
-
-export async function runBoundedReconciliation<T>(
-  values: readonly T[],
-  worker: (value: T) => Promise<void>,
-  isActive: () => boolean = () => true,
-  concurrency = OFFLINE_RECONCILIATION_CONCURRENCY,
-) {
-  let nextIndex = 0
-  const workerCount = Math.min(Math.max(1, concurrency), values.length)
-  const runWorker = async () => {
-    while (isActive()) {
-      const index = nextIndex
-      nextIndex += 1
-      if (index >= values.length) return
-      await worker(values[index])
-    }
-  }
-
-  await Promise.all(Array.from({ length: workerCount }, () => runWorker()))
-}
+const RECONCILIATION_BATCH_SIZE = 200
+const RECONCILIATION_INTERVAL_MS = 30_000
 
 export function useStoreOfflineOrders(scope: LocalDraftScope | null, enabled = true) {
   const [orders, setOrders] = useState<OfflineOrderBadge[]>([])
+  const lastServerRead = useRef<{ scopeKey: string; at: number } | null>(null)
   const accountId = scope?.accountId ?? null
   const organizationId = scope?.organizationId ?? null
   const storeId = scope?.storeId ?? null
@@ -56,53 +37,31 @@ export function useStoreOfflineOrders(scope: LocalDraftScope | null, enabled = t
     setOrders([])
     if (accountId == null || organizationId == null || storeId == null || !enabled) return
     const activeScope = { accountId, organizationId, storeId }
+    const scopeKey = `${accountId}/${organizationId}/${storeId}`
+    const abort = new AbortController()
+    const readLocalRecords = async () => {
+      const [drafts, outbox] = await Promise.all([
+        listLocalDraftsForScope(activeScope),
+        listOrderOutboxForAccount(accountId),
+      ])
+      return { drafts, outbox: outbox.filter((record) => (
+        record.organizationId === organizationId && record.storeId === storeId
+      )) }
+    }
 
     let active = true
     let reloadTimer: number | null = null
     let loadInFlight = false
     let loadPending = false
+    let reconciliationInFlight = false
+    let reconciliationTimer: number | null = null
 
     const loadOnce = async () => {
       try {
-        let [drafts, accountOutbox] = await Promise.all([
-          listLocalDraftsForScope(activeScope),
-          listOrderOutboxForAccount(activeScope.accountId),
-        ])
-        if (!active) return
-        const scopedOutbox = accountOutbox.filter((record) => (
-          record.organizationId === activeScope.organizationId && record.storeId === activeScope.storeId
-        ))
-        if (typeof navigator === 'undefined' || navigator.onLine) {
-          let terminalRecordChanged = false
-          const serverOrderIds = collectServerOrderIds(drafts, scopedOutbox)
-          await runBoundedReconciliation(
-            serverOrderIds,
-            async (serverOrderId) => {
-              if (!active) return
-              try {
-                const serverOrder = await fetchOrderDetail(serverOrderId)
-                if (!active) return
-                if (!terminalLocalStateForServerStatus(serverOrder.status)) return
-                const finalized = await finalizeOfflineOrderRecords(activeScope, serverOrder.id, serverOrder.status)
-                terminalRecordChanged ||= finalized.drafts > 0 || finalized.outbox > 0
-              } catch {
-                // Reconciliation is best effort; offline records remain protected until the server is reachable.
-              }
-            },
-            () => active,
-          )
-          if (!active) return
-          if (terminalRecordChanged) {
-            ;[drafts, accountOutbox] = await Promise.all([
-              listLocalDraftsForScope(activeScope),
-              listOrderOutboxForAccount(activeScope.accountId),
-            ])
-          }
-        }
+        const { drafts, outbox } = await readLocalRecords()
         if (!active) return
 
-        const scopedLatestOutbox = accountOutbox
-          .filter((record) => record.organizationId === activeScope.organizationId && record.storeId === activeScope.storeId)
+        const scopedLatestOutbox = outbox
           .reduce((records, record) => {
             const current = records.get(record.clientOrderId)
             if (!current || record.updatedAt.localeCompare(current.updatedAt) >= 0) {
@@ -170,7 +129,7 @@ export function useStoreOfflineOrders(scope: LocalDraftScope | null, enabled = t
         loadInFlight = false
       }
     }
-    const scheduleLoad = () => {
+    const scheduleLocalLoad = () => {
       if (reloadTimer != null) window.clearTimeout(reloadTimer)
       reloadTimer = window.setTimeout(() => {
         reloadTimer = null
@@ -178,21 +137,67 @@ export function useStoreOfflineOrders(scope: LocalDraftScope | null, enabled = t
       }, 80)
     }
 
-    void load()
-    window.addEventListener(LOCAL_DRAFT_UPDATED_EVENT, scheduleLoad)
-    window.addEventListener(ORDER_OUTBOX_UPDATED_EVENT, scheduleLoad)
-    window.addEventListener('online', scheduleLoad)
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') scheduleLoad()
+    const canReconcile = () => active && navigator.onLine && document.visibilityState !== 'hidden'
+
+    const reconcile = async () => {
+      reconciliationInFlight = true
+      try {
+        const { drafts, outbox } = await readLocalRecords()
+        if (!canReconcile()) return
+        const ids = collectServerOrderIds(drafts, outbox)
+        if (ids.length === 0) return
+        lastServerRead.current = { scopeKey, at: Date.now() }
+        for (let offset = 0; offset < ids.length && canReconcile(); offset += RECONCILIATION_BATCH_SIZE) {
+          const batch = ids.slice(offset, offset + RECONCILIATION_BATCH_SIZE)
+          const statuses = await fetchOrderReconciliationStatuses(storeId, batch, abort.signal)
+          if (!active) return
+          const requested = new Set(batch)
+          await finalizeOfflineOrderRecordsForStatuses(activeScope, statuses.filter(({ id }) => requested.has(id)))
+        }
+      } catch {
+        // A failed read keeps local records intact. The next resume can retry.
+      } finally {
+        reconciliationInFlight = false
+      }
     }
-    document.addEventListener('visibilitychange', handleVisibilityChange)
+
+    const scheduleReconciliation = () => {
+      if (!canReconcile() || reconciliationInFlight || reconciliationTimer !== null) return
+      const previous = lastServerRead.current
+      const wait = previous?.scopeKey === scopeKey
+        ? RECONCILIATION_INTERVAL_MS - (Date.now() - previous.at)
+        : 0
+      if (wait <= 0) {
+        void reconcile()
+      } else {
+        reconciliationTimer = window.setTimeout(() => {
+          reconciliationTimer = null
+          scheduleReconciliation()
+        }, wait)
+      }
+    }
+
+    const handleResume = () => {
+      if (document.visibilityState === 'hidden') return
+      scheduleLocalLoad()
+      scheduleReconciliation()
+    }
+
+    void load()
+    scheduleReconciliation()
+    window.addEventListener(LOCAL_DRAFT_UPDATED_EVENT, scheduleLocalLoad)
+    window.addEventListener(ORDER_OUTBOX_UPDATED_EVENT, scheduleLocalLoad)
+    window.addEventListener('online', handleResume)
+    document.addEventListener('visibilitychange', handleResume)
     return () => {
       active = false
+      abort.abort()
       if (reloadTimer != null) window.clearTimeout(reloadTimer)
-      window.removeEventListener(LOCAL_DRAFT_UPDATED_EVENT, scheduleLoad)
-      window.removeEventListener(ORDER_OUTBOX_UPDATED_EVENT, scheduleLoad)
-      window.removeEventListener('online', scheduleLoad)
-      document.removeEventListener('visibilitychange', handleVisibilityChange)
+      if (reconciliationTimer != null) window.clearTimeout(reconciliationTimer)
+      window.removeEventListener(LOCAL_DRAFT_UPDATED_EVENT, scheduleLocalLoad)
+      window.removeEventListener(ORDER_OUTBOX_UPDATED_EVENT, scheduleLocalLoad)
+      window.removeEventListener('online', handleResume)
+      document.removeEventListener('visibilitychange', handleResume)
     }
   }, [accountId, enabled, organizationId, storeId])
 

@@ -9130,8 +9130,12 @@ Pickup, Inventory, Platform Admin, or Redis.
 - A successful finish response and `order.completed`/`order.cancelled`
   frontdesk events finalize matching local records immediately. On app resume,
   board load, or network recovery, known `serverOrderId` values are reconciled
-  with the server. If the linked order is still active it opens as the server
-  order; if it is terminal, opening the table creates a blank draft with new
+  with the server. The board reads `id` and `status` in Store-scoped batches
+  of at most 200, and coalesces resume and reconnect events within 30 seconds
+  for the same open workspace. Draft and outbox writes refresh local badges
+  and do not trigger server status reads. If the linked order is still active
+  it opens as the server order. If it is terminal, opening the table creates
+  a blank draft with new
   local and idempotency identities. Network failure never downgrades a known
   server-order snapshot into a local new order.
 - The board warning counts `LOCAL_DRAFT`, `QUEUED`, `SUBMITTING`,

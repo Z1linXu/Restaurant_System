@@ -1,5 +1,6 @@
 package com.restaurant.system.order.repository;
 
+import com.restaurant.system.order.dto.OrderReconciliationStatus;
 import com.restaurant.system.order.entity.Order;
 import jakarta.persistence.LockModeType;
 import java.time.LocalDateTime;
@@ -24,6 +25,17 @@ public interface OrderRepository extends JpaRepository<Order, Long> {
         """, nativeQuery = true)
     boolean hasActiveDiningTableOrders(@Param("storeId") Long storeId, @Param("tableNos") List<String> tableNos);
 
+
+    @Query("""
+        select new com.restaurant.system.order.dto.OrderReconciliationStatus(o.id, o.status)
+        from Order o
+        where o.store_id = :storeId and o.id in :orderIds
+        order by o.id
+        """)
+    List<OrderReconciliationStatus> findReconciliationStatuses(
+        @Param("storeId") Long storeId,
+        @Param("orderIds") List<Long> orderIds
+    );
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select o from Order o where o.id = :id")

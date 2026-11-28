@@ -10,6 +10,8 @@ import com.restaurant.system.modules.StoreModuleAccessEvaluator;
 import com.restaurant.system.order.dto.CreateOrderRequest;
 import com.restaurant.system.order.dto.CreateOrderItemRequest;
 import com.restaurant.system.order.dto.CreateOrderUpdateRequest;
+import com.restaurant.system.order.dto.OrderReconciliationRequest;
+import com.restaurant.system.order.dto.OrderReconciliationStatus;
 import com.restaurant.system.order.dto.OrderResponse;
 import com.restaurant.system.order.dto.OrderUpdateResponse;
 import com.restaurant.system.order.dto.UpdateDraftOrderHeaderRequest;
@@ -104,6 +106,17 @@ public class OrderController {
         authorizationService.requireOrder(id, Capability.ORDER_VIEW_DETAIL);
         requireOrdering(resolveOrderStoreId(id));
         return ApiResponse.success(orderService.getOrderDetail(id));
+    }
+
+    @PostMapping("/reconciliation-statuses")
+    public ApiResponse<List<OrderReconciliationStatus>> getReconciliationStatuses(
+        @Valid @RequestBody OrderReconciliationRequest request
+    ) {
+        authorizationService.requireForStore(request.store_id(), Capability.ORDER_VIEW_DETAIL);
+        requireOrdering(request.store_id());
+        return ApiResponse.success(orderRepository.findReconciliationStatuses(
+            request.store_id(), request.order_ids().stream().distinct().toList()
+        ));
     }
 
     @PutMapping("/{id}/draft-header")

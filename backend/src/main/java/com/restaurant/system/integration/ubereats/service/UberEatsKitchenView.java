@@ -1,9 +1,8 @@
 package com.restaurant.system.integration.ubereats.service;
 
 import com.restaurant.system.integration.ubereats.entity.UberEatsOrder;
+import com.restaurant.system.integration.ubereats.repository.UberEatsInboxReadRepository;
 import com.restaurant.system.order.dto.CreateOrderRequest;
-import com.restaurant.system.printing.entity.PrintJob;
-import com.restaurant.system.printing.repository.*;
 
 import org.springframework.stereotype.Service;
 
@@ -16,24 +15,65 @@ import java.util.*;
 public class UberEatsKitchenView {
     public record State(String status, String grab, String hotKitchen) {}
 
-    private final PrintJobRepository jobs;
-    private final OrderDispatchOutboxRepository outbox;
+    public record Content(List<String> mappedItems, List<String> rawItems, String orderNote) {}
+
+    private static final List<String> MODULES = List.of("GRAB", "HOT_KITCHEN");
+
+    private final UberEatsInboxReadRepository reads;
     private final UberEatsOrderTransactions tx;
 
-    public UberEatsKitchenView(
-            PrintJobRepository jobs,
-            OrderDispatchOutboxRepository outbox,
-            UberEatsOrderTransactions tx) {
-        this.jobs = jobs;
-        this.outbox = outbox;
+    public UberEatsKitchenView(UberEatsInboxReadRepository reads, UberEatsOrderTransactions tx) {
+        this.reads = reads;
         this.tx = tx;
     }
 
     public State state(UberEatsOrder row) {
-        if (row.localOrderId == null) return new State(row.status, "WAITING", "WAITING");
-        var printed = jobs.findAllByStoreIdAndOrderId(row.storeId, row.localOrderId);
-        String grab = module(row, "GRAB", printed);
-        String hot = module(row, "HOT_KITCHEN", printed);
+        return states(row.storeId, List.of(row)).get(row);
+    }
+
+    /** A Store list needs one job read and at most one missing-module Outbox read. */
+    public Map<UberEatsOrder, State> states(Long storeId, List<UberEatsOrder> rows) {
+        var localOrderIds = new LinkedHashSet<Long>();
+        for (var row : rows) {
+            if (!Objects.equals(storeId, row.storeId)) {
+                throw new IllegalArgumentException("Uber Inbox rows must belong to the requested Store");
+            }
+            if (row.localOrderId != null) {
+                localOrderIds.add(row.localOrderId);
+            }
+        }
+
+        Map<String, String> statuses = new HashMap<>();
+        if (!localOrderIds.isEmpty()) {
+            reads.latestJobs(storeId, localOrderIds).forEach(job ->
+                    statuses.put(sourceKey(job.orderId(), job.module()), job.status()));
+            var missing = localOrderIds.stream()
+                    .flatMap(id -> MODULES.stream().map(module -> sourceKey(id, module)))
+                    .filter(key -> !statuses.containsKey(key))
+                    .toList();
+            if (!missing.isEmpty()) {
+                reads.dispatches(storeId, missing).forEach(event ->
+                        statuses.putIfAbsent(event.sourceKey(), event.status()));
+            }
+        }
+
+        Map<UberEatsOrder, State> result = new IdentityHashMap<>();
+        for (var row : rows) {
+            var state = row.localOrderId == null
+                    ? new State(row.status, "WAITING", "WAITING")
+                    : project(row,
+                            statuses.getOrDefault(sourceKey(row.localOrderId, "GRAB"), "WAITING"),
+                            statuses.getOrDefault(sourceKey(row.localOrderId, "HOT_KITCHEN"), "NOT_REQUIRED"));
+            result.put(row, state);
+        }
+        return result;
+    }
+
+    private static String sourceKey(Long orderId, String module) {
+        return "submit:" + orderId + ":" + module;
+    }
+
+    private State project(UberEatsOrder row, String grab, String hot) {
         String status = row.status;
         if ("KITCHEN_MIRROR".equals(row.processingMode) && "RELEASED_TO_KITCHEN".equals(status)) {
             var required =
@@ -55,17 +95,13 @@ public class UberEatsKitchenView {
         return new State(status, grab, hot);
     }
 
-    private String module(UberEatsOrder row, String module, List<PrintJob> printed) {
-        var latest = printed.stream().filter(job -> module.equals(job.module_code)).findFirst();
-        if (latest.isPresent()) return latest.get().status;
-        return outbox.findBySourceKey("submit:" + row.localOrderId + ":" + module)
-                .map(event -> event.status)
-                .orElse("HOT_KITCHEN".equals(module) ? "NOT_REQUIRED" : "WAITING");
+    public Content content(UberEatsOrder row) {
+        if (row.localRequestJson == null) return new Content(List.of(), List.of(), null);
+        var request = tx.decode(row.localRequestJson, CreateOrderRequest.class);
+        return new Content(mappedItems(request), rawItems(request), request.external_order_note_snapshot);
     }
 
-    public List<String> mappedItems(UberEatsOrder row) {
-        if (row.localRequestJson == null) return List.of();
-        var request = tx.decode(row.localRequestJson, CreateOrderRequest.class);
+    private List<String> mappedItems(CreateOrderRequest request) {
         return request.items.stream()
                 .filter(item -> item.external_kitchen_snapshot == null || !item.external_kitchen_snapshot.rawRoot())
                 .map(
@@ -94,7 +130,10 @@ public class UberEatsKitchenView {
 
     public List<String> rawItems(UberEatsOrder row) {
         if (row.localRequestJson == null) return List.of();
-        var request = tx.decode(row.localRequestJson, CreateOrderRequest.class);
+        return rawItems(tx.decode(row.localRequestJson, CreateOrderRequest.class));
+    }
+
+    private List<String> rawItems(CreateOrderRequest request) {
         List<String> lines = new ArrayList<>();
         for (var item : request.items) {
             var raw = item.external_kitchen_snapshot;

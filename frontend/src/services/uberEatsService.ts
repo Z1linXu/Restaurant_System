@@ -6,7 +6,8 @@ export interface UberMapping { mappingAction?: 'MAP' | 'NO_OP'; itemMappingMode?
 export interface UberConnection { unmapped_orders: number; enabled: boolean; environment: string; store: { id: number; uberStoreId: string; storeId: number } | null; webhook_status: string; last_event_at: string | null; mappings: UberMapping[] }
 export interface UberChoice { id: number; code: string; group: string; zh: string; en: string; parentCode: string | null }
 const base = (store: number) => `/api/v1/stores/${store}/integrations/uber-eats`
-export const fetchUberOrders = (store: number) => apiRequest<UberOrder[]>(`${base(store)}/orders`)
+export const fetchUberOrders = (store: number, signal?: AbortSignal) =>
+  apiRequest<UberOrder[]>(`${base(store)}/orders`, { signal })
 export const fetchUberConnection = (store: number) => apiRequest<UberConnection>(`${base(store)}/connection`)
 export const decideUberOrder = (store: number, id: number, action: 'accept' | 'deny' | 'retry-local', reason = 'OTHER') => apiRequest<UberOrder>(`${base(store)}/orders/${id}/${action}`, { method: 'POST', body: JSON.stringify({ reason_code: reason }) })
 export const saveUberMapping = (store: number, mapping: UberMapping) => apiRequest<UberMapping>(`${base(store)}/mappings`, { method: 'PUT', body: JSON.stringify(mapping) })

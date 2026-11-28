@@ -15,6 +15,7 @@ import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
@@ -53,7 +54,10 @@ class StoreRemovePostgresTest {
                 assertThat(jdbc.queryForMap("select * from order_item_options where id=?",snapshot)).isEqualTo(before);
             }
         });
-        fresh(ds->{assertThat(migrate(ds,null)).isEqualTo(38);assertThat(migrate(ds,null)).isZero();});
+        fresh(ds -> {
+            assertThat(migrate(ds, "38")).isEqualTo(38);
+            assertThat(migrate(ds, "38")).isZero();
+        });
     }
 
     @Test void sharedValuesCategoryOverridesNewItemsAndDeactivateCycleAreStorePrivateAndReadOnly() throws Exception {
@@ -281,7 +285,15 @@ class StoreRemovePostgresTest {
     private static long legacy(JdbcTemplate jdbc,long item,String code,String zh,int price,boolean active) {return id(jdbc,"insert into menu_item_options(menu_item_id,option_type,option_group,option_code,name_zh,price_delta,is_active) values (?,'remove','REMOVE',?,?,?,?) returning id",item,code,zh,price,active);}
     private static long revision(JdbcTemplate jdbc,Long store) {return jdbc.queryForObject("select menu_revision from stores where id=?",Long.class,store);}
     private static long id(JdbcTemplate jdbc,String sql,Object...args) {return jdbc.queryForObject(sql,Long.class,args);}
-    private static int migrate(DriverManagerDataSource ds,String target) {var c=Flyway.configure().dataSource(ds).locations("classpath:db/migration");if(target!=null)c.target(target);return c.load().migrate().migrationsExecuted;}
+    private static int migrate(DriverManagerDataSource ds, String target) {
+        var configuration = Flyway.configure().dataSource(ds).locations("classpath:db/migration");
+        if (target != null) {
+            configuration.target(target);
+        } else {
+            configuration.configuration(Map.of("flyway.postgresql.transactional.lock", "false"));
+        }
+        return configuration.load().migrate().migrationsExecuted;
+    }
     private static class Harness implements AutoCloseable {
         final AnnotationConfigApplicationContext context=new AnnotationConfigApplicationContext();final StoreRemoveService service;
         Harness(DriverManagerDataSource ds) {

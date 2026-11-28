@@ -546,6 +546,18 @@ Order detail should include:
 - modified-after-submit flags when applicable
 - order header and timestamps
 
+### Read order states for offline reconciliation
+
+`POST /api/v1/orders/reconciliation-statuses` takes `store_id` and
+`order_ids` (1–200 positive IDs). It uses the same order-detail permission
+and Ordering capability within the requested Store.
+
+The response envelope contains an array of `{id, status}` records. Duplicate
+IDs are collapsed. Missing orders and orders outside the requested Store are
+omitted. The endpoint reads only matching order headers. It performs no
+submissions, state transitions or print operations. Clients may finalize
+local records only for explicit terminal statuses in the response.
+
 ### Complete Order
 POST /orders/{id}/complete
 
