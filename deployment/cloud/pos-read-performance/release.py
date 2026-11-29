@@ -265,14 +265,15 @@ def stage_acceptance(api, store, root, baseline, release):
     assert context['code'] == 'CHINATOWN' and context['store_kind'] == 'VALIDATION_FIXTURE'
     assert api.call(f'/admin/printing?store_id={store}')['printing_mode'] == 'MOCK'
     catalog = api.call(f'/menu/catalog?store_id={store}')
-    item = accept.one([x for c in catalog['categories'] for x in c['items']],
-                      lambda x: x['sku'] == 'zha_jiang_noodle', 'zha_jiang_noodle')
+    def noodle(catalog):
+        return accept.one([(c, x) for c in catalog['categories'] for x in c['items']],
+                          lambda entry: entry[1]['sku'] == 'zha_jiang_noodle', 'zha_jiang_noodle')
+    category, item = noodle(catalog)
     if not any(o.get('option_group') == 'SIZE' for o in item['options']):
         api.call(f"/admin/menu/items/{item['id']}/size-configuration", 'PUT',
                  {'enabled_size_codes': ['size_regular'], 'default_size_code': 'size_regular'})
         catalog = api.call(f'/menu/catalog?store_id={store}')
-        item = accept.one([x for c in catalog['categories'] for x in c['items']],
-                          lambda x: x['sku'] == 'zha_jiang_noodle', 'zha_jiang_noodle')
+        category, item = noodle(catalog)
     allowed = []
     for name in ('SIZE', 'NOODLE_TYPE', 'SPICY_LEVEL', 'SOUP_BASE'):
         candidates = [o for o in item['options'] if o.get('option_group') == name]
@@ -283,7 +284,7 @@ def stage_acceptance(api, store, root, baseline, release):
     identity = 'READ_PERF_' + SHA[:12]
     line = {'menu_item_id': item['id'], 'item_name_snapshot_zh': item['name_zh'],
             'item_name_snapshot_en': item['name_en'], 'unit_price_snapshot': item['base_price'],
-            'category_code_snapshot': item['category_code'], 'station_id_snapshot': item['station_id'],
+            'category_code_snapshot': category['code'], 'station_id_snapshot': item['station_id'],
             'item_sku_snapshot': item['sku'], 'item_type_snapshot': item['item_type'], 'quantity': 1,
             'combo_role': 'standalone', 'options': allowed}
     payload = {'client_order_id': identity, 'idempotency_key': identity, 'local_draft_id': identity,
@@ -344,8 +345,11 @@ def stage():
     prod = {name: i.fingerprint(name) for name in i.PROD}
     dbs = {env: i.fingerprint(database(env)[0]) for env in ('staging', 'production')}
     old_ledgers = {env: ledger(env) for env in dbs}
-    assert all(old_ledgers[e][-1] == V41 and ready_indexes(e) for e in dbs)
+    assert old_ledgers['production'][-1] == V41 and all(ready_indexes(e) for e in dbs)
+    expected_ledger = old_ledgers['production'] + [V42]
+    assert old_ledgers['staging'] in (old_ledgers['production'], expected_ledger)
     if not reused:
+        assert SHA == RUNNER_SHA, 'Build requires the exact clean application checkout'
         p.build_images(STAGING / 'releases' / SHA, SHA, root)
     images = {key: i.inspect('restaurant-pos-' + folder + ':staging-' + SHA)['Id']
               for key, folder in zip(SERVICES, ('backend', 'frontend'))}
@@ -363,7 +367,7 @@ def stage():
         after = runtime('staging', SHA)
         for key in SERVICES:
             verify_replacement(before[key], after[key])
-        assert ledger('staging') == old_ledgers['staging'] + [V42]
+        assert ledger('staging') == expected_ledger
         published = apply_rule(api, store, base)
         result = stage_acceptance(api, store, root, base, published)
         assert {name: i.fingerprint(name) for name in i.PROD} == prod
