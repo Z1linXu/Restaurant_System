@@ -130,14 +130,18 @@ def runtime(environment, source_sha=SOURCE_RELEASE):
     assert env['DB_HOST'] in ('db', db, db_state['NetworkSettings']['Networks'][network]['IPAddress'])
     assert env['UBER_EATS_WORKER_ENABLED'] == ('true' if environment == 'production' else 'false')
     assert not any(env.get(key) for key in ('SPRING_DATASOURCE_URL', 'SPRING_APPLICATION_JSON', 'SPRING_CONFIG_IMPORT'))
+    mounts = [mount for mount in db_state['Mounts'] if mount['Destination'] == '/var/lib/postgresql/data']
+    assert len(mounts) == 1 and mounts[0]['RW']
     if environment == 'staging':
         assert env['APP_PRINTING_ALLOWED_MODES'] == 'DISABLED,MOCK'
         assert env['APP_PRINTING_ENDPOINT_CONFIGURATION_ENABLED'] == 'false'
         assert env['UBER_EATS_ENABLED'] == 'false'
-        assert db_state['Mounts'][0]['Source'].startswith(str(STAGING / 'state') + '/')
+        assert (mounts[0]['Type'], mounts[0].get('Name')) == ('volume', 'restaurant-pos-staging_chinatown_postgres')
     else:
         assert env['UBER_EATS_ENABLED'] == 'true'
         assert db_state['State']['Health']['Status'] == 'healthy'
+        assert (mounts[0]['Type'], mounts[0]['Source']) == (
+            'bind', '/home/ubuntu/Restaurant_System/deployment/cloud/data/postgres')
     return app
 
 
