@@ -154,11 +154,11 @@ def config_paths(environment, root, images, before):
         config = current['services'][key]
         assert config['image'] == before[key]['Image']
         assert {k: v.replace('$$', '$') for k, v in config['environment'].items()} == ops.env_of(before[key])
-        assert config.get('entrypoint') == before[key]['Config']['Entrypoint']
-        command = config.get('command')
-        if isinstance(command, list):
-            command = [value.replace('$$', '$') for value in command]
-        assert command == before[key]['Config']['Cmd']
+        for compose_key, container_key in (('entrypoint', 'Entrypoint'), ('command', 'Cmd')):
+            value = config.get(compose_key)
+            if isinstance(value, list):
+                value = [entry.replace('$$', '$') for entry in value]
+            assert value == before[key]['Config'][container_key], compose_key
         assert config.get('user', '') == before[key]['Config']['User']
         assert config.get('working_dir', '') == before[key]['Config']['WorkingDir']
         host = before[key]['HostConfig']
@@ -331,14 +331,22 @@ def stage_acceptance(api, store, root, baseline, release):
 
 def stage():
     root = STAGING / ('pos-read-release-' + SHA)
-    root.mkdir(mode=0o700)
+    reused = root.exists()
+    if reused:
+        assert root.resolve() == root and root.stat().st_uid == os.getuid() and root.stat().st_mode & 0o777 == 0o700
+        assert not (root / 'accepted.json').exists()
+        for name in ('backend-build.private.log', 'nginx-build.private.log', 'builder-remove.private.log'):
+            ops.private_file(root / name)
+    else:
+        root.mkdir(mode=0o700)
     resource_before = resources()
     before = runtime('staging')
     prod = {name: i.fingerprint(name) for name in i.PROD}
     dbs = {env: i.fingerprint(database(env)[0]) for env in ('staging', 'production')}
     old_ledgers = {env: ledger(env) for env in dbs}
     assert all(old_ledgers[e][-1] == V41 and ready_indexes(e) for e in dbs)
-    p.build_images(HERE.parents[2], SHA, root)
+    if not reused:
+        p.build_images(STAGING / 'releases' / SHA, SHA, root)
     images = {key: i.inspect('restaurant-pos-' + folder + ':staging-' + SHA)['Id']
               for key, folder in zip(SERVICES, ('backend', 'frontend'))}
     check_image_labels(images)
@@ -361,7 +369,7 @@ def stage():
         assert {name: i.fingerprint(name) for name in i.PROD} == prod
         assert ledger('production') == old_ledgers['production']
         assert all(i.fingerprint(database(e)[0]) == dbs[e] for e in dbs)
-        record = {'result': 'PASS', 'sha': SHA, 'images': images, 'ledger': ledger('staging'),
+        record = {'result': 'PASS', 'sha': SHA, 'runner_sha': RUNNER_SHA, 'images': images, 'ledger': ledger('staging'),
                   'production_unchanged': True, 'acceptance': result,
                   'resources_before': resource_before, 'resources_after': resources(gate=False)}
         ops.write_private(root / 'accepted.json', record)
@@ -448,7 +456,7 @@ def freeze():
     root = PRODUCTION / ('pos-read-release-' + SHA)
     root.mkdir(mode=0o700)
     record_path = root / 'manifest.json'
-    manifest = {'sha': SHA, 'agent6': 'ACCEPT', 'tests': 'PASS', 'not_before': GO_LIVE.isoformat(),
+    manifest = {'sha': SHA, 'runner_sha': RUNNER_SHA, 'agent6': 'ACCEPT', 'tests': 'PASS', 'not_before': GO_LIVE.isoformat(),
                 'window_ends': WINDOW_END.isoformat(), 'store_identity': STORE_IDENTITY,
                 'images': accepted['images'], 'staging_acceptance_sha256': digest(record),
                 'production_fingerprint': {name: i.fingerprint(name) for name in i.PROD},
@@ -457,11 +465,11 @@ def freeze():
                 'historical_sql_sha256': digest(HERE / 'finish-historical-takeout.sql')}
     ops.write_private(record_path, manifest)
     print(json.dumps({'manifest': str(record_path), 'manifest_sha256': digest(record_path),
-                      'source_sha': SHA, 'images': accepted['images'], 'not_before': GO_LIVE.isoformat()}), flush=True)
+                      'source_sha': SHA, 'runner_sha': RUNNER_SHA, 'images': accepted['images'], 'not_before': GO_LIVE.isoformat()}), flush=True)
 
 
 def prod_preflight(manifest):
-    assert manifest['sha'] == SHA and manifest['agent6'] == 'ACCEPT'
+    assert (manifest['sha'], manifest['runner_sha'], manifest['agent6']) == (SHA, RUNNER_SHA, 'ACCEPT')
     assert manifest['tests'] == 'PASS'
     assert (manifest['not_before'], manifest['window_ends']) == (GO_LIVE.isoformat(), WINDOW_END.isoformat())
     assert digest(HERE / 'finish-historical-takeout.sql') == manifest['historical_sql_sha256']
@@ -475,8 +483,8 @@ def prod_preflight(manifest):
     assert ledger('staging') == accepted['ledger']
     pr = github(f'/pulls/{PR}')
     main = github('/commits/main')
-    assert pr['head']['sha'] == SHA and pr['merged'] and pr['merge_commit_sha'] == main['sha']
-    assert [parent['sha'] for parent in main['parents']] == [MAIN_BASE, SHA]
+    assert pr['head']['sha'] == RUNNER_SHA and pr['merged'] and pr['merge_commit_sha'] == main['sha']
+    assert [parent['sha'] for parent in main['parents']] == [MAIN_BASE, RUNNER_SHA]
     assert main['commit']['tree']['sha'] == i.run(['git', '-C', str(HERE.parents[2]), 'rev-parse', 'HEAD^{tree}']).decode().strip()
     before = runtime('production')
     fingerprint = {name: i.fingerprint(name) for name in i.PROD}
@@ -548,9 +556,14 @@ if __name__ == '__main__':
     assert __debug__ and len(sys.argv) in (3, 5)
     command, SHA = sys.argv[1:3]
     assert re.fullmatch('[0-9a-f]{40}', SHA)
-    assert HERE == STAGING / 'releases' / SHA / 'deployment/cloud/pos-read-performance'
-    assert i.run(['git', '-C', str(HERE.parents[2]), 'rev-parse', 'HEAD']).decode().strip() == SHA
-    assert not i.run(['git', '-C', str(HERE.parents[2]), 'status', '--porcelain'])
+    RUNNER_SHA = HERE.parents[2].name
+    assert re.fullmatch('[0-9a-f]{40}', RUNNER_SHA)
+    assert HERE == STAGING / 'releases' / RUNNER_SHA / 'deployment/cloud/pos-read-performance'
+    git = ['git', '-C', str(HERE.parents[2])]
+    assert i.run(git + ['rev-parse', 'HEAD']).decode().strip() == RUNNER_SHA
+    assert not i.run(git + ['status', '--porcelain'])
+    i.run(git + ['merge-base', '--is-ancestor', SHA, RUNNER_SHA])
+    i.run(git + ['diff', '--quiet', SHA, RUNNER_SHA, '--', 'backend', 'frontend'])
     with ops.operation_locks():
         if command == 'stage':
             stage()
