@@ -192,7 +192,11 @@ class OrderPricingSnapshotIntegrationTest {
 
     @Test
     void updatePricesOnlyNewFrozenLinesAndKeepsHistoricalSubmittedAmounts() {
-        OrderResponse original = service.createOrder(request(List.of(line("2.00", 2, false, 0))));
+        CreateOrderRequest dineIn = request(List.of(line("2.00", 2, false, 0)));
+        dineIn.order_type = "dine_in";
+        dineIn.table_no = "T-PRICING";
+        dineIn.pickup_no = null;
+        OrderResponse original = service.createOrder(dineIn);
         service.submitOrder(original.id);
         OrderItem historical = orderItems.findById(original.items.get(0).id).orElseThrow();
         historical.line_amount = new BigDecimal("35.98");

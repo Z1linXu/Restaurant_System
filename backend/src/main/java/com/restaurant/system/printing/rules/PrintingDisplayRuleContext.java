@@ -70,6 +70,22 @@ public record PrintingDisplayRuleContext(
         return fallback;
     }
 
+    public String resolveKitchenSizeOutput(
+        String itemSku,
+        String outputType,
+        String optionCode,
+        String optionZh,
+        String optionEn,
+        String fallback
+    ) {
+        String output = normalizeOutput(outputType);
+        String semantic = resolveSemanticCode("SIZE", optionCode, optionZh, optionEn);
+        if (("GRAB".equals(output) || "HOT_KITCHEN".equals(output)) && shouldOmit(itemSku, "SIZE", semantic)) {
+            return "";
+        }
+        return resolveDictionaryOutput("SIZE", outputType, optionCode, optionZh, optionEn, fallback);
+    }
+
     public String resolveDictionaryOutputKey(
         String dictionaryName,
         String outputKey,

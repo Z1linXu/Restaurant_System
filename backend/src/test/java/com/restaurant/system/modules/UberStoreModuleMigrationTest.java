@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.sql.DriverManager;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 import java.util.UUID;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
@@ -30,7 +31,9 @@ class UberStoreModuleMigrationTest {
                 db.update("insert into order_item_options(option_id,option_name_snapshot_zh,option_name_snapshot_en,price_delta,quantity) values(370,'历史蛋','Historical egg',2.49,1)");
                 var historical=db.queryForList("select * from order_item_options");
                 var option=db.queryForMap("select id,menu_item_id,price_delta,is_active,created_at from menu_item_options where id=370");
-                var flyway=Flyway.configure().dataSource(ds).load();flyway.migrate();
+                var flyway = Flyway.configure().dataSource(ds)
+                    .configuration(Map.of("flyway.postgresql.transactional.lock", "false")).load();
+                flyway.migrate();
                 assertThat(db.queryForList("select enabled from store_modules where module_key='UBER_EATS' order by store_id",Boolean.class)).containsExactly(false,false);
                 assertThat(flyway.migrate().migrationsExecuted).isZero();
                 db.update("insert into organization_addon_definitions(id,organization_id,code,created_at,updated_at) values(19,1,'tea_egg',now(),now())");

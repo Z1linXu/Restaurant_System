@@ -387,10 +387,10 @@ public class PrintingDisplayRuleServiceImpl implements PrintingDisplayRuleServic
         String grabAlias = context.resolveItemAlias(PrintModuleCode.GRAB, itemSku, itemNameZh);
         String hotAlias = context.resolveItemAlias(PrintModuleCode.HOT_KITCHEN, itemSku, grabAlias);
         String frontdeskAlias = context.resolveItemAlias(PrintModuleCode.FRONTDESK_RECEIPT, itemSku, itemNameZh);
-        String sizeGrab = context.resolveDictionaryOutput("SIZE", PrintModuleCode.GRAB, null, size, null, "");
+        String sizeGrab = context.resolveKitchenSizeOutput(itemSku, PrintModuleCode.GRAB, null, size, null, "");
         String noodleGrab = resolvePreviewDictionary(context, itemSku, "NOODLE_TYPE", PrintModuleCode.GRAB, noodle);
         String spicyGrab = KitchenSpicinessDisplayResolver.resolve(PrintModuleCode.GRAB, null, spicy, null, context);
-        String sizeHot = context.resolveDictionaryOutput("SIZE", PrintModuleCode.HOT_KITCHEN, null, size, null, "");
+        String sizeHot = context.resolveKitchenSizeOutput(itemSku, PrintModuleCode.HOT_KITCHEN, null, size, null, "");
         String noodleHot = resolvePreviewDictionary(context, itemSku, "NOODLE_TYPE", PrintModuleCode.HOT_KITCHEN, noodle);
         String spicyHot = KitchenSpicinessDisplayResolver.resolve(PrintModuleCode.HOT_KITCHEN, null, spicy, null, context);
         String modifiers = buildPreviewModifiers(request.store_id, context, add, remove);

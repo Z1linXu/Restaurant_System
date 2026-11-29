@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.util.Map;
 import java.util.UUID;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
@@ -86,7 +87,11 @@ class StoreAddonPostgresMigrationTest {
 
     private static Flyway flyway(DriverManagerDataSource dataSource, String target) {
         var configuration = Flyway.configure().dataSource(dataSource).locations("classpath:db/migration");
-        if (target != null) configuration.target(target);
+        if (target != null) {
+            configuration.target(target);
+        } else {
+            configuration.configuration(Map.of("flyway.postgresql.transactional.lock", "false"));
+        }
         return configuration.load();
     }
 

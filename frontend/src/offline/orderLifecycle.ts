@@ -74,8 +74,19 @@ export async function finalizeOfflineOrderRecords(
   serverOrderId: number,
   serverStatus: string,
 ) {
-  const terminalState = terminalLocalStateForServerStatus(serverStatus)
-  if (!terminalState) return { drafts: 0, outbox: 0 }
+  return finalizeOfflineOrderRecordsForStatuses(scope, [{ id: serverOrderId, status: serverStatus }])
+}
+
+export async function finalizeOfflineOrderRecordsForStatuses(
+  scope: LocalDraftScope,
+  statuses: Array<{ id: number; status: string | null }>,
+) {
+  const terminalStates = new Map<number, ServerOrderTerminalState>()
+  for (const { id, status } of statuses) {
+    const state = terminalLocalStateForServerStatus(status)
+    if (state) terminalStates.set(id, state)
+  }
+  if (terminalStates.size === 0) return { drafts: 0, outbox: 0 }
 
   const database = await openOfflineDatabase()
   const transaction = database.transaction(
@@ -91,31 +102,25 @@ export async function finalizeOfflineOrderRecords(
   const changedDrafts: LocalDraftRecord[] = []
   const changedOutbox: OrderOutboxRecord[] = []
 
-  drafts
-    .filter((record) => matchesScope(record, scope) && record.serverOrderId === serverOrderId)
-    .forEach((record) => {
-      const incoming = buildTerminalLocalDraft(record, terminalState)
-      const resolved = resolveLocalDraftWrite(record, incoming)
-      if (resolved === incoming) {
-        draftStore.put(incoming)
-        changedDrafts.push(incoming)
-      }
-    })
+  for (const record of drafts) {
+    const terminalState = record.serverOrderId != null && terminalStates.get(record.serverOrderId)
+    if (!terminalState || !matchesScope(record, scope)) continue
+    const incoming = buildTerminalLocalDraft(record, terminalState)
+    if (resolveLocalDraftWrite(record, incoming) === incoming) {
+      draftStore.put(incoming)
+      changedDrafts.push(incoming)
+    }
+  }
 
-  outboxRecords
-    .filter((record) => (
-      matchesScope(record, scope)
-      && record.schemaVersion === ORDER_OUTBOX_SCHEMA_VERSION
-      && record.serverOrderId === serverOrderId
-    ))
-    .forEach((record) => {
-      const incoming = buildTerminalOrderOutbox(record, terminalState)
-      const resolved = resolveOrderOutboxWrite(record, incoming)
-      if (resolved === incoming) {
-        outboxStore.put(incoming)
-        changedOutbox.push(incoming)
-      }
-    })
+  for (const record of outboxRecords) {
+    const terminalState = record.serverOrderId != null && terminalStates.get(record.serverOrderId)
+    if (!terminalState || record.schemaVersion !== ORDER_OUTBOX_SCHEMA_VERSION || !matchesScope(record, scope)) continue
+    const incoming = buildTerminalOrderOutbox(record, terminalState)
+    if (resolveOrderOutboxWrite(record, incoming) === incoming) {
+      outboxStore.put(incoming)
+      changedOutbox.push(incoming)
+    }
+  }
 
   await completed
   if (changedDrafts.length) publishLocalDraftUpdate()

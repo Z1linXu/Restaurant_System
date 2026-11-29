@@ -12,6 +12,9 @@ spring:
     show-sql: true
   flyway:
     enabled: false
+    postgresql:
+      # Keep the advisory lock without holding an open transaction during an online index build.
+      transactional-lock: false
 server:
   port: 8080
 

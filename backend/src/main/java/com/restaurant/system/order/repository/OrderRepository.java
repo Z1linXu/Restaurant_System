@@ -1,5 +1,6 @@
 package com.restaurant.system.order.repository;
 
+import com.restaurant.system.order.dto.OrderReconciliationStatus;
 import com.restaurant.system.order.entity.Order;
 import jakarta.persistence.LockModeType;
 import java.time.LocalDateTime;
@@ -24,6 +25,17 @@ public interface OrderRepository extends JpaRepository<Order, Long> {
         """, nativeQuery = true)
     boolean hasActiveDiningTableOrders(@Param("storeId") Long storeId, @Param("tableNos") List<String> tableNos);
 
+
+    @Query("""
+        select new com.restaurant.system.order.dto.OrderReconciliationStatus(o.id, o.status)
+        from Order o
+        where o.store_id = :storeId and o.id in :orderIds
+        order by o.id
+        """)
+    List<OrderReconciliationStatus> findReconciliationStatuses(
+        @Param("storeId") Long storeId,
+        @Param("orderIds") List<Long> orderIds
+    );
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select o from Order o where o.id = :id")
@@ -125,6 +137,22 @@ public interface OrderRepository extends JpaRepository<Order, Long> {
         order by o.created_at desc
         """)
     List<Order> findActiveOperationalOrders(@Param("storeId") Long storeId);
+
+    @Query(value = """
+        select o.* from orders o
+        where o.store_id = :storeId
+          and (o.status in ('submitted', 'preparing', 'ready', 'picked_up')
+            or (o.status = 'completed' and lower(o.order_type) in ('pickup', 'takeout')
+              and o.financial_mode = 'IN_STORE' and o.external_source is null and o.external_order_id is null
+              and (exists (select 1 from kitchen_tasks t
+                    where t.order_id = o.id and t.store_id = o.store_id
+                      and t.status in ('pending', 'in_progress', 'ready_for_pickup'))
+                or exists (select 1 from frontdesk_beverage_items b
+                    where b.order_id = o.id and b.store_id = o.store_id
+                      and b.status in ('pending', 'preparing', 'ready')))))
+        order by o.created_at desc
+        """, nativeQuery = true)
+    List<Order> findActiveOrdersForKds(@Param("storeId") Long storeId);
 
     @Query("""
         select o from Order o

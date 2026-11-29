@@ -2161,6 +2161,8 @@ class UberEatsPostgresIntegrationTest {
         var normal = orderService.createOrReplaceDraftAndSubmit(normalRequest, null); dispatch(normal.id);
         mirrorMode();
         var mirror = release(payload(UUID.randomUUID().toString())); dispatch(mirror.localOrderId);
+        assertThat(normal.status).isEqualTo("completed");
+        assertThat(orderService.getOrderDetail(mirror.localOrderId).status).isEqualTo("preparing");
         var device = new com.restaurant.system.printing.entity.StoreDevice();
         device.storeId=store; device.organizationId=org; device.deviceName="Fixture Pad"; device.deviceType="PAD"; device.platform="ANDROID";
         String token="fixture-device-"+UUID.randomUUID();

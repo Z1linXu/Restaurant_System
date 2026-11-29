@@ -14,6 +14,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -73,6 +74,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mock;
 import org.mockito.ArgumentCaptor;
 import org.mockito.junit.jupiter.MockitoSettings;
@@ -179,11 +182,12 @@ class OrderServiceImplTest {
             entityManager,
             tableDisplay
         );
-        kitchenService = new KitchenServiceImpl(kitchenTaskRepository, orderRepository, realtimeEventPublisher);
+        kitchenService = new KitchenServiceImpl(kitchenTaskRepository, orderRepository, realtimeEventPublisher, entityManager);
         frontdeskBeverageService = new FrontdeskBeverageServiceImpl(
             frontdeskBeverageItemRepository,
             orderRepository,
-            realtimeEventPublisher
+            realtimeEventPublisher,
+            entityManager
         );
 
         store = new Store();
@@ -682,6 +686,66 @@ class OrderServiceImplTest {
         org.mockito.Mockito.verify(printDispatcherService).dispatchAfterCommit(PrintModuleCode.HOT_KITCHEN, store.id, submittedOrder.id);
     }
 
+    @ParameterizedTest
+    @CsvSource({"pickup,completed", "takeout,completed", "delivery,preparing"})
+    void submitClosesOnlyLocalTakeoutAndKeepsKitchenAndPrintFulfillment(String type, String expectedStatus) {
+        CreateOrderItemRequest itemRequest = new CreateOrderItemRequest();
+        itemRequest.menu_item_id = menuItem.id;
+        itemRequest.quantity = 1;
+        CreateOrderRequest request = new CreateOrderRequest();
+        request.store_id = store.id;
+        request.order_type = type;
+        request.pickup_no = "P17";
+        request.items = List.of(itemRequest);
+
+        OrderResponse draft = orderService.createOrder(request);
+        assertEquals("draft", draft.status);
+        when(printDispatcherService.hasPrintableContent(PrintModuleCode.HOT_KITCHEN, store.id, draft.id)).thenReturn(true);
+        OrderResponse submitted = orderService.submitOrder(draft.id);
+        assertEquals(expectedStatus, submitted.status);
+        var task = kitchenTaskRepository.findAllByOrderId(submitted.id).get(0);
+        assertEquals("pending", task.status);
+        assertThrows(BusinessException.class, () -> orderService.submitOrder(submitted.id));
+        for (String module : List.of(PrintModuleCode.GRAB, PrintModuleCode.FRONTDESK_RECEIPT, PrintModuleCode.HOT_KITCHEN)) {
+            verify(printDispatcherService, times(1)).dispatchAfterCommit(module, store.id, submitted.id);
+        }
+
+        assertEquals("ready_for_pickup", kitchenService.markReadyForPickup(task.id).status);
+        OrderResponse ready = orderService.getOrderDetail(submitted.id);
+        assertEquals("completed".equals(expectedStatus) ? "completed" : "ready", ready.status);
+        assertNotNull(ready.ready_at);
+        assertEquals("served", kitchenService.markServed(task.id).status);
+        if ("completed".equals(expectedStatus)) {
+            assertEquals(submitted.submitted_at, submitted.completed_at);
+            assertEquals(submitted.completed_at, ready.completed_at);
+            assertThrows(BusinessException.class, () -> orderService.createOrderUpdate(submitted.id, new CreateOrderUpdateRequest(), null));
+            ArgumentCaptor<RealtimeUpdateMessage> events = ArgumentCaptor.forClass(RealtimeUpdateMessage.class);
+            verify(realtimeEventPublisher, atLeastOnce()).publish(events.capture(), anyList());
+            assertEquals(1, events.getAllValues().stream().filter(event -> "order.completed".equals(event.event_type)
+                && "completed".equals(event.order_status)).count());
+            assertFalse(events.getAllValues().stream().anyMatch(event -> "order.ready".equals(event.event_type)));
+        }
+    }
+
+    @Test
+    void updateCannotUseTheActiveTakeoutHeaderCachedBeforeCompletion() {
+        Order cached = new Order();
+        cached.id = 91L;
+        cached.store_id = store.id;
+        cached.order_type = "pickup";
+        cached.status = "preparing";
+        orders.put(cached.id, cached);
+        org.mockito.Mockito.doAnswer(invocation -> {
+            cached.status = "completed";
+            return null;
+        }).when(entityManager).refresh(cached, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+        var request = new CreateOrderUpdateRequest();
+        request.idempotency_key = "stale-takeout-update";
+        assertTrue(assertThrows(BusinessException.class, () -> orderService.createOrderUpdate(cached.id, request, null))
+            .getMessage().contains("Only submitted, preparing, or ready"));
+        assertTrue(orderUpdateBatches.isEmpty());
+    }
+
     @Test
     void beverageItemsUseSeparateFrontdeskWorkflow() {
         MenuCategory drinkCategory = new MenuCategory();
@@ -713,7 +777,7 @@ class OrderServiceImplTest {
         request.items = List.of(itemRequest);
 
         OrderResponse submittedOrder = orderService.submitOrder(orderService.createOrder(request).id);
-        assertEquals("ready", submittedOrder.status);
+        assertEquals("completed", submittedOrder.status);
         assertTrue(kitchenTaskRepository.findAllByOrderId(submittedOrder.id).isEmpty());
 
         OrderResponse detail = orderService.getOrderDetail(submittedOrder.id);
@@ -732,6 +796,7 @@ class OrderServiceImplTest {
         OrderResponse refreshed = orderService.getOrderDetail(submittedOrder.id);
         assertEquals("served", refreshed.beverage_items.get(0).beverage_status);
         assertNotNull(refreshed.beverage_items.get(0).beverage_served_at);
+        assertEquals("completed", refreshed.status);
     }
 
     @Test
@@ -788,7 +853,7 @@ class OrderServiceImplTest {
             null,
             null
         );
-        assertEquals(2, activeBoard.size());
+        assertEquals(1, activeBoard.size());
 
         FrontdeskOrderBoardResponse readyKitchenOrder = activeBoard.stream()
             .filter(row -> row.order_id.equals(kitchenOrder.id))
@@ -798,15 +863,6 @@ class OrderServiceImplTest {
         assertEquals(1, readyKitchenOrder.ready_item_count);
         assertEquals(0, readyKitchenOrder.kitchen_pending_count);
         assertEquals(0, readyKitchenOrder.beverage_pending_count);
-
-        FrontdeskOrderBoardResponse preparingDrinkOrder = activeBoard.stream()
-            .filter(row -> row.order_id.equals(beverageOrder.id))
-            .findFirst()
-            .orElseThrow();
-        assertEquals(1, preparingDrinkOrder.total_item_count);
-        assertEquals(0, preparingDrinkOrder.ready_item_count);
-        assertEquals(0, preparingDrinkOrder.kitchen_pending_count);
-        assertEquals(1, preparingDrinkOrder.beverage_pending_count);
 
         orderService.completeOrder(kitchenOrder.id);
         OrderResponse cancelledOrder = orderService.cancelOrder(orderService.createOrder(dineIn).id);
@@ -843,7 +899,13 @@ class OrderServiceImplTest {
             "P22"
         );
         assertEquals(1, searchByPickup.size());
-        assertEquals(beverageOrder.id, searchByPickup.get(0).order_id);
+        FrontdeskOrderBoardResponse preparingDrinkOrder = searchByPickup.get(0);
+        assertEquals(beverageOrder.id, preparingDrinkOrder.order_id);
+        assertEquals("completed", preparingDrinkOrder.order_status);
+        assertEquals(1, preparingDrinkOrder.total_item_count);
+        assertEquals(0, preparingDrinkOrder.ready_item_count);
+        assertEquals(0, preparingDrinkOrder.kitchen_pending_count);
+        assertEquals(1, preparingDrinkOrder.beverage_pending_count);
     }
 
     @Test
@@ -1381,6 +1443,57 @@ class OrderServiceImplTest {
         var error = assertThrows(OrderSubmissionException.class, () -> orderService.updateDraftOrderHeader(order.id, header));
         assertEquals("ORDER_CONTEXT_CONFLICT", error.getErrorCode());
         assertEquals("Changed-B", order.table_no);
+    }
+
+    @Test
+    void zhaRegularSizeOmissionIsScopedToPublishedStoreRuleForSubmitAndUpdate() {
+        menuItem.sku = "zha_jiang_noodle";
+        menuItem.name_zh = "炸酱面";
+        MenuItemOption regular = menuOption(950L, "size", "size_regular", "SIZE", "中碗", "Regular", BigDecimal.ZERO);
+        MenuItemOption noodle = menuOption(951L, "noodle_type", "noodle_capillary", "NOODLE_TYPE", "毛细", "Capillary", BigDecimal.ZERO);
+        when(menuItemOptionRepository.findById(anyLong())).thenAnswer(invocation -> {
+            Long id = invocation.getArgument(0);
+            return id.equals(regular.id) ? Optional.of(regular) : id.equals(noodle.id) ? Optional.of(noodle) : Optional.empty();
+        });
+        var content = (com.fasterxml.jackson.databind.node.ObjectNode) PrintingDisplayRuleContext.defaultContext().content().deepCopy();
+        var condition = content.withArray("conditional_overrides").addObject();
+        condition.put("omit", true).putObject("condition").put("item_sku", "zha_jiang_noodle")
+            .put("dictionary", "SIZE").put("semantic_code", "REGULAR");
+        var changed = new PrintingDisplayRuleContext(999L, 7, "fixture", content);
+        when(printingDisplayRuleService.activeContext(anyLong())).thenAnswer(invocation ->
+            Long.valueOf(2L).equals(invocation.getArgument(0)) ? changed : PrintingDisplayRuleContext.defaultContext());
+        CreateOrderItemRequest item = new CreateOrderItemRequest();
+        item.menu_item_id = menuItem.id; item.quantity = 1;
+        item.options = List.of(optionRequest(regular.id, 1), optionRequest(noodle.id, 1));
+        item.notes = "保留中辣备注";
+        CreateOrderRequest request = new CreateOrderRequest();
+        request.store_id = store.id; request.created_by = 1L; request.order_type = "dine_in";
+        request.table_no = "ZHA-ORIGINAL"; request.items = List.of(item);
+        var original = orderService.submitOrder(orderService.createOrder(request).id);
+        var oldTask = kitchenTaskRepository.findAllByOrderId(original.id).get(0);
+        assertTrue(oldTask.special_instructions_snapshot.startsWith("中炸毛"));
+        String oldFrozen = oldTask.special_instructions_snapshot;
+
+        store.id = 2L; menuItem.store_id = 2L; menuCategory.store_id = 2L; station.store_id = 2L;
+        when(storeRepository.findById(2L)).thenReturn(Optional.of(store));
+        when(stationRepository.findActiveStationByIdAndStoreId(station.id, 2L)).thenReturn(station);
+        request.store_id = 2L; request.table_no = "ZHA-SCOPED";
+        var submitted = orderService.submitOrder(orderService.createOrder(request).id);
+        var task = kitchenTaskRepository.findAllByOrderId(submitted.id).get(0);
+        assertTrue(task.special_instructions_snapshot.startsWith("炸毛"));
+        assertFalse(task.special_instructions_snapshot.startsWith("中炸"));
+        assertEquals(oldTask.station_code, task.station_code);
+        assertEquals(original.total_amount, submitted.total_amount);
+        var update = new CreateOrderUpdateRequest();
+        update.idempotency_key = "zha-size-omit-update"; update.items = List.of(item);
+        var updated = orderService.createOrderUpdate(submitted.id, update, 1L);
+        var addedId = updated.order.items.stream().filter(row -> updated.update_batch_id.equals(row.order_update_batch_id))
+            .map(row -> row.id).findFirst().orElseThrow();
+        assertTrue(kitchenTaskRepository.findAllByOrderId(submitted.id).stream().filter(row -> addedId.equals(row.order_item_id))
+            .findFirst().orElseThrow().special_instructions_snapshot.startsWith("炸毛"));
+        assertEquals(oldFrozen, oldTask.special_instructions_snapshot);
+        assertTrue(kitchenTasks.values().stream().filter(row -> row.order_id.equals(original.id))
+            .allMatch(row -> row.special_instructions_snapshot.startsWith("中炸毛")));
     }
 
     private OrderResponse submitSingleOptionOrder(Long optionId, String tableNo) {

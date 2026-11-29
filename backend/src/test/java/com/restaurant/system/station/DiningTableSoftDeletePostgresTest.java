@@ -2,14 +2,18 @@ package com.restaurant.system.station;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.verify;
 
 import com.restaurant.system.RestaurantSystemApplication;
 import com.restaurant.system.common.exception.BusinessException;
 import com.restaurant.system.common.realtime.RealtimeEventPublisher;
+import com.restaurant.system.kitchen.service.KdsService;
+import com.restaurant.system.kitchen.service.KitchenService;
 import com.restaurant.system.order.dto.*;
 import com.restaurant.system.order.service.IdempotentOrderSubmissionService;
 import com.restaurant.system.order.service.OrderService;
 import com.restaurant.system.platform.service.PlatformAdminService;
+import com.restaurant.system.printing.PrintModuleCode;
 import com.restaurant.system.printing.service.PrintDispatcherService;
 import com.restaurant.system.printing.service.impl.OrderDispatchOutboxProcessor;
 import com.restaurant.system.station.entity.DiningTable;
@@ -50,6 +54,8 @@ class DiningTableSoftDeletePostgresTest {
     @Autowired JdbcTemplate db;
     @Autowired OrderService orders;
     @Autowired IdempotentOrderSubmissionService idempotent;
+    @Autowired KitchenService kitchen;
+    @Autowired KdsService kds;
     @Autowired PlatformAdminService tables;
     @Autowired DiningTableRepository repository;
     @Autowired PlatformTransactionManager transactions;
@@ -229,6 +235,33 @@ class DiningTableSoftDeletePostgresTest {
         assertThat(replay.replayed).isTrue();
         assertThat(replay.order_id).isEqualTo(first.order_id);
         assertThat(db.queryForObject("select count(*) from orders where store_id=?", Integer.class, f.store)).isEqualTo(1);
+    }
+
+    @Test
+    void offlinePickupReplayReturnsSameCompletedOrderAndKeepsFulfillmentVisible() {
+        Fixture f = fixture("PICKUP_REPLAY");
+        var request = new IdempotentOrderSubmitRequest();
+        request.organization_id = f.org; request.store_id = f.store; request.order_type = "pickup";
+        request.pickup_no = "TAKEOUT-TEST"; request.client_order_id = UUID.randomUUID().toString();
+        request.idempotency_key = request.client_order_id; request.menu_revision = 0L;
+        request.items = List.of(line(f)); request.expected_subtotal_amount = BigDecimal.TEN;
+        var submitted = idempotent.submit(f.store, request, null);
+        var replay = idempotent.submit(f.store, request, null);
+        assertThat(submitted.replayed).isFalse();
+        assertThat(replay.replayed).isTrue();
+        assertThat(replay.order_id).isEqualTo(submitted.order_id);
+        assertThat(replay.order.status).isEqualTo("completed");
+        assertThat(replay.order.completed_at).isEqualTo(replay.order.submitted_at);
+        assertThat(replay.order.total_amount).isEqualByComparingTo("11.50");
+        verify(printing).dispatchAfterCommit(PrintModuleCode.GRAB, f.store, submitted.order_id);
+        verify(printing).dispatchAfterCommit(PrintModuleCode.FRONTDESK_RECEIPT, f.store, submitted.order_id);
+        Long taskId = db.queryForObject("select id from kitchen_tasks where order_id=? and status='pending'", Long.class, submitted.order_id);
+        assertThat(kds.getPassView(f.store)).extracting(row -> row.order_id).containsExactly(submitted.order_id);
+        kitchen.markReadyForPickup(taskId);
+        assertThat(orders.getOrderDetail(submitted.order_id).status).isEqualTo("completed");
+        assertThat(kds.getServingShelfView(f.store)).extracting(row -> row.order_id).containsExactly(submitted.order_id);
+        kitchen.markServed(taskId);
+        assertThat(kds.getPassView(f.store)).isEmpty();
     }
 
     @Test

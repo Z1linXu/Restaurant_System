@@ -21,6 +21,11 @@ public class Order {
     public String external_customer_display_name;
     public boolean kitchenMirror() { return "EXTERNAL_PLATFORM".equals(financial_mode); }
 
+    public boolean localPosTakeout() {
+        return "IN_STORE".equals(financial_mode) && external_source == null && external_order_id == null
+            && ("pickup".equalsIgnoreCase(order_type) || "takeout".equalsIgnoreCase(order_type));
+    }
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     @Column(name = "id")

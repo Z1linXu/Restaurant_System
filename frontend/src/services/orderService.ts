@@ -344,6 +344,14 @@ export function subscribeToFrontdeskOrders(
   }
 }
 
+export function fetchOrderReconciliationStatuses(storeId: number, orderIds: number[], signal: AbortSignal) {
+  return request<Array<{ id: number; status: string | null }>>('/api/v1/orders/reconciliation-statuses', {
+    method: 'POST',
+    body: JSON.stringify({ store_id: storeId, order_ids: orderIds }),
+    signal,
+  })
+}
+
 export async function fetchOrderDetail(orderId: number) {
   let lastError: unknown = null
 

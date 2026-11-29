@@ -211,7 +211,7 @@ public class HotKitchenReceiptRenderer implements ReceiptRenderer {
         OrderItemOption spicyOption = findOption(safeOptions, OPTION_TYPE_SPICY_LEVEL);
         OrderItemOption soupBaseOption = findOption(safeOptions, OPTION_TYPE_SOUP_BASE);
 
-        String sizeCode = mapSizeCode(sizeOption, printingRules);
+        String sizeCode = mapSizeCode(item.item_sku_snapshot, sizeOption, printingRules);
         String baseCode = mapItemBaseCode(item.item_sku_snapshot, printingRules);
         String soupBaseCode = mapSoupBaseCode(item.item_sku_snapshot, soupBaseOption, printingRules);
         String noodleCode = mapNoodleCode(item.item_sku_snapshot, noodleOption, printingRules);
@@ -259,13 +259,13 @@ public class HotKitchenReceiptRenderer implements ReceiptRenderer {
         return null;
     }
 
-    private String mapSizeCode(OrderItemOption option, PrintingDisplayRuleContext printingRules) {
+    private String mapSizeCode(String itemSku, OrderItemOption option, PrintingDisplayRuleContext printingRules) {
         String sizeZh = option == null ? null : option.option_name_snapshot_zh;
         if (sizeZh == null || sizeZh.isBlank()) {
             return null;
         }
-        String configured = printingRules.resolveDictionaryOutput(
-            "SIZE",
+        String configured = printingRules.resolveKitchenSizeOutput(
+            itemSku,
             PrintModuleCode.HOT_KITCHEN,
             option.option_code_snapshot,
             option.option_name_snapshot_zh,

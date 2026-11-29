@@ -200,7 +200,12 @@ class StoreRemoveBaselinePostgresTest {
         String name="remove_baseline_"+UUID.randomUUID().toString().replace("-","");
         try(Connection admin=DriverManager.getConnection(url,user,password)) {
             try(var s=admin.createStatement()){s.execute("create database "+name);}
-            try {var ds=new DriverManagerDataSource(url.substring(0,url.lastIndexOf('/')+1)+name,user,password);Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate();test.run(ds);}
+            try {
+                var ds = new DriverManagerDataSource(url.substring(0, url.lastIndexOf('/') + 1) + name, user, password);
+                Flyway.configure().dataSource(ds).locations("classpath:db/migration")
+                    .configuration(Map.of("flyway.postgresql.transactional.lock", "false")).load().migrate();
+                test.run(ds);
+            }
             finally {try(var s=admin.createStatement()){s.execute("drop database "+name);}}
         }
     }

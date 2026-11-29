@@ -31,7 +31,8 @@ class UberFinancialCorrectionPostgresTest {
         dbName="pending_"+UUID.randomUUID().toString().replace("-","");
         try(var c=DriverManager.getConnection(base,user,"");var s=c.createStatement()){s.execute("CREATE DATABASE "+dbName);}
         url=base.substring(0,base.lastIndexOf('/')+1)+dbName;
-        Flyway.configure().dataSource(url,user,"").locations("classpath:db/migration").load().migrate();
+        Flyway.configure().dataSource(url, user, "").locations("classpath:db/migration")
+            .configuration(Map.of("flyway.postgresql.transactional.lock", "false")).load().migrate();
         db=new JdbcTemplate(new DriverManagerDataSource(url,user,""));
         db.update("INSERT INTO organizations(id,name,code,status,created_at,updated_at) VALUES(9001,'Synthetic','SYNTHETIC','active',now(),now())");
         for(int store=1;store<=3;store++)

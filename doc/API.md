@@ -535,6 +535,13 @@ receipts apply the same tax utility to the exact added batch's stored lines.
 ### Submit Order
 POST /orders/{id}/submit
 
+Successfully submitted local POS `pickup` and `takeout` orders return `completed`
+with `completed_at` set to `submitted_at`. The same rule applies to
+`POST /api/v1/stores/{storeId}/orders/idempotent-submit`. Normal print dispatch
+and kitchen and beverage fulfillment continue. Dine-in and external orders
+keep their existing lifecycle. After automatic completion, additional POS
+takeout items require a new order under the existing completed-order rule.
+
 ### Get Order
 GET /orders/{id}
 
@@ -545,6 +552,18 @@ Order detail should include:
 - item notes and instructions
 - modified-after-submit flags when applicable
 - order header and timestamps
+
+### Read order states for offline reconciliation
+
+`POST /api/v1/orders/reconciliation-statuses` takes `store_id` and
+`order_ids` (1–200 positive IDs). It uses the same order-detail permission
+and Ordering capability within the requested Store.
+
+The response envelope contains an array of `{id, status}` records. Duplicate
+IDs are collapsed. Missing orders and orders outside the requested Store are
+omitted. The endpoint reads only matching order headers. It performs no
+submissions, state transitions or print operations. Clients may finalize
+local records only for explicit terminal statuses in the response.
 
 ### Complete Order
 POST /orders/{id}/complete

@@ -2456,6 +2456,7 @@ Restaurant_System/
 - Clicking that button now opens the same shared ordering page used by dine-in immediately in `pickup` mode.
 - The frontend generates a temporary takeout pickup label automatically for that first entry.
 - A customer name or phone number can be added later from inside the shared ordering page and is optional for walk-in takeout flow.
+- A successful local POS `pickup`/`takeout` submission immediately completes the order header for history and sales. The same transaction creates the usual fulfillment tasks and durable print dispatch. Kitchen and beverage tasks can progress independently while the header remains completed. Extra items after completion use a new takeout order.
 - The ordering page menu read layer is connected to the backend menu catalog API.
 - Menu categories, menu items, and customization options are fetched from:
   - `GET /api/v1/menu/catalog?store_id=1`
@@ -3576,7 +3577,7 @@ Response:
 ```json
 {
   "success": true,
-  "message": "Order submitted and moved to preparing after kitchen task and inventory processing",
+  "message": "Order submitted",
   "data": {}
 }
 ```
@@ -9130,8 +9131,12 @@ Pickup, Inventory, Platform Admin, or Redis.
 - A successful finish response and `order.completed`/`order.cancelled`
   frontdesk events finalize matching local records immediately. On app resume,
   board load, or network recovery, known `serverOrderId` values are reconciled
-  with the server. If the linked order is still active it opens as the server
-  order; if it is terminal, opening the table creates a blank draft with new
+  with the server. The board reads `id` and `status` in Store-scoped batches
+  of at most 200, and coalesces resume and reconnect events within 30 seconds
+  for the same open workspace. Draft and outbox writes refresh local badges
+  and do not trigger server status reads. If the linked order is still active
+  it opens as the server order. If it is terminal, opening the table creates
+  a blank draft with new
   local and idempotency identities. Network failure never downgrades a known
   server-order snapshot into a local new order.
 - The board warning counts `LOCAL_DRAFT`, `QUEUED`, `SUBMITTING`,
