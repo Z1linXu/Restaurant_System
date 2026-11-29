@@ -43,6 +43,28 @@ class PrintingDisplayRuleServiceValidationTest {
     }
 
     @Test
+    void sizeConditionalPreviewMatchesKitchenAndRetainsReceiptAndOtherItems() {
+        var content = (com.fasterxml.jackson.databind.node.ObjectNode) PrintingDisplayRuleContext.defaultContext().content().deepCopy();
+        content.withArray("conditional_overrides").addObject().put("omit", true).putObject("condition")
+            .put("item_sku", "zha_jiang_noodle").put("dictionary", "SIZE").put("semantic_code", "REGULAR");
+        assertThat(service.validate(1L, content).valid).isTrue();
+        var request = new PrintingDisplayRulePreviewRequest();
+        request.store_id = 1L; request.content = content; request.item_sku = "zha_jiang_noodle";
+        request.item_name_zh = "炸酱面"; request.size_zh = "中碗"; request.noodle_type_zh = "韭叶";
+        request.spiciness_zh = "不辣"; request.modifier_add_codes = List.of(); request.modifier_remove_codes = List.of();
+        var response = service.preview(request);
+        assertThat(response.grab_preview).isEqualTo("炸×1");
+        assertThat(response.hot_kitchen_preview).isEqualTo("炸 ×1");
+        assertThat(response.frontdesk_receipt_preview).contains("中碗炸酱面", "辣度: 不辣");
+        request.noodle_type_zh = "二细";
+        assertThat(service.preview(request).grab_preview).isEqualTo("炸二×1");
+        request.item_sku = "dan_dan_noodle"; request.item_name_zh = "担担面";
+        assertThat(service.preview(request).grab_preview).isEqualTo("中担二×1");
+        request.item_sku = "zha_jiang_noodle"; request.content = PrintingDisplayRuleContext.defaultContext().content();
+        assertThat(service.preview(request).grab_preview).isEqualTo("中炸二×1");
+    }
+
+    @Test
     void removeResetIsValidButDifferentExplicitPrefixAliasesRequireResolution() {
         assertThat(service.validate(1L, PrintingRemoveAliasesTest.content("[[\"beef\",null]]")).valid).isTrue();
         assertThat(service.validate(1L, PrintingRemoveAliasesTest.content("[[\"beef\",\"牛\"],[\"remove_beef\",\"牛\"]]")).valid).isTrue();

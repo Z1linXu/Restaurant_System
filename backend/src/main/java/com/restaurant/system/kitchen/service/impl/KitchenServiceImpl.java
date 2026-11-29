@@ -11,6 +11,7 @@ import com.restaurant.system.kitchen.repository.KitchenTaskRepository;
 import com.restaurant.system.kitchen.service.KitchenService;
 import com.restaurant.system.order.entity.Order;
 import com.restaurant.system.order.repository.OrderRepository;
+import jakarta.persistence.EntityManager;
 import jakarta.transaction.Transactional;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -24,15 +25,18 @@ public class KitchenServiceImpl implements KitchenService {
     private final KitchenTaskRepository kitchenTaskRepository;
     private final OrderRepository orderRepository;
     private final RealtimeEventPublisher realtimeEventPublisher;
+    private final EntityManager entityManager;
 
     public KitchenServiceImpl(
         KitchenTaskRepository kitchenTaskRepository,
         OrderRepository orderRepository,
-        RealtimeEventPublisher realtimeEventPublisher
+        RealtimeEventPublisher realtimeEventPublisher,
+        EntityManager entityManager
     ) {
         this.kitchenTaskRepository = kitchenTaskRepository;
         this.orderRepository = orderRepository;
         this.realtimeEventPublisher = realtimeEventPublisher;
+        this.entityManager = entityManager;
     }
 
     @Override
@@ -48,6 +52,7 @@ public class KitchenServiceImpl implements KitchenService {
     public KitchenTaskResponse startTask(Long id) {
         KitchenTask kitchenTask = kitchenTaskRepository.findById(id)
             .orElseThrow(() -> new BusinessException("Kitchen task not found: " + id));
+        lockOrderAndRefreshTask(kitchenTask);
 
         if (KitchenTaskStatus.ready_for_pickup.name().equals(kitchenTask.status)
             || KitchenTaskStatus.served.name().equals(kitchenTask.status)) {
@@ -71,6 +76,7 @@ public class KitchenServiceImpl implements KitchenService {
     public KitchenTaskResponse markReadyForPickup(Long id) {
         KitchenTask kitchenTask = kitchenTaskRepository.findById(id)
             .orElseThrow(() -> new BusinessException("Kitchen task not found: " + id));
+        Order order = lockOrderAndRefreshTask(kitchenTask);
 
         if (KitchenTaskStatus.ready_for_pickup.name().equals(kitchenTask.status)) {
             throw new BusinessException("Kitchen task is already ready for pickup");
@@ -83,17 +89,23 @@ public class KitchenServiceImpl implements KitchenService {
         }
 
         kitchenTask.status = KitchenTaskStatus.ready_for_pickup.name();
-        kitchenTask.completed_at = LocalDateTime.now();
+        LocalDateTime now = LocalDateTime.now();
+        kitchenTask.completed_at = now;
         kitchenTaskRepository.save(kitchenTask);
 
         if (kitchenTaskRepository.countOpenTasksByOrderId(kitchenTask.order_id) == 0) {
-            Order order = orderRepository.findById(kitchenTask.order_id)
-                .orElseThrow(() -> new BusinessException("Order not found for task: " + kitchenTask.order_id));
-            order.status = ORDER_STATUS_READY;
-            order.ready_at = LocalDateTime.now();
-            order.updated_at = LocalDateTime.now();
-            orderRepository.save(order);
-            publishKitchenTaskEvent("order.ready", kitchenTask, order.status);
+            if ("completed".equals(order.status)) {
+                if (order.localPosTakeout() && order.ready_at == null) {
+                    order.ready_at = now;
+                    orderRepository.save(order);
+                }
+            } else if (!"cancelled".equals(order.status)) {
+                order.status = ORDER_STATUS_READY;
+                order.ready_at = now;
+                order.updated_at = now;
+                orderRepository.save(order);
+                publishKitchenTaskEvent("order.ready", kitchenTask, order.status);
+            }
         }
 
         publishKitchenTaskEvent("kitchen_task.ready_for_pickup", kitchenTask, null);
@@ -105,6 +117,7 @@ public class KitchenServiceImpl implements KitchenService {
     public KitchenTaskResponse markServed(Long id) {
         KitchenTask kitchenTask = kitchenTaskRepository.findById(id)
             .orElseThrow(() -> new BusinessException("Kitchen task not found: " + id));
+        lockOrderAndRefreshTask(kitchenTask);
 
         if (!KitchenTaskStatus.ready_for_pickup.name().equals(kitchenTask.status)) {
             throw new BusinessException("Only ready_for_pickup items can be marked served");
@@ -121,6 +134,16 @@ public class KitchenServiceImpl implements KitchenService {
     @Transactional
     public KitchenTaskResponse completeTask(Long id) {
         return markReadyForPickup(id);
+    }
+
+    private Order lockOrderAndRefreshTask(KitchenTask task) {
+        Order order = orderRepository.findByIdForUpdate(task.order_id);
+        if (order == null) {
+            throw new BusinessException("Order not found for task: " + task.order_id);
+        }
+        // Completion locks the order first. Authorization may have cached this task before that lock.
+        entityManager.refresh(task);
+        return order;
     }
 
     private KitchenTaskResponse toResponse(KitchenTask kitchenTask) {

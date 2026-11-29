@@ -2456,6 +2456,7 @@ Restaurant_System/
 - Clicking that button now opens the same shared ordering page used by dine-in immediately in `pickup` mode.
 - The frontend generates a temporary takeout pickup label automatically for that first entry.
 - A customer name or phone number can be added later from inside the shared ordering page and is optional for walk-in takeout flow.
+- A successful local POS `pickup`/`takeout` submission immediately completes the order header for history and sales. The same transaction creates the usual fulfillment tasks and durable print dispatch. Kitchen and beverage tasks can progress independently while the header remains completed. Extra items after completion use a new takeout order.
 - The ordering page menu read layer is connected to the backend menu catalog API.
 - Menu categories, menu items, and customization options are fetched from:
   - `GET /api/v1/menu/catalog?store_id=1`
@@ -3576,7 +3577,7 @@ Response:
 ```json
 {
   "success": true,
-  "message": "Order submitted and moved to preparing after kitchen task and inventory processing",
+  "message": "Order submitted",
   "data": {}
 }
 ```

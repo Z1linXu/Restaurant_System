@@ -535,6 +535,13 @@ receipts apply the same tax utility to the exact added batch's stored lines.
 ### Submit Order
 POST /orders/{id}/submit
 
+Successfully submitted local POS `pickup` and `takeout` orders return `completed`
+with `completed_at` set to `submitted_at`. The same rule applies to
+`POST /api/v1/stores/{storeId}/orders/idempotent-submit`. Normal print dispatch
+and kitchen and beverage fulfillment continue. Dine-in and external orders
+keep their existing lifecycle. After automatic completion, additional POS
+takeout items require a new order under the existing completed-order rule.
+
 ### Get Order
 GET /orders/{id}
 

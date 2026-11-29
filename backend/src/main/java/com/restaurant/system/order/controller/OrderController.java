@@ -173,7 +173,7 @@ public class OrderController {
         authorizationService.requireOrder(id, Capability.ORDER_SUBMIT);
         requireOrdering(resolveOrderStoreId(id));
         return ApiResponse.success(
-            "Order submitted and moved to preparing after kitchen task and inventory processing",
+            "Order submitted",
             orderService.submitOrder(id)
         );
     }

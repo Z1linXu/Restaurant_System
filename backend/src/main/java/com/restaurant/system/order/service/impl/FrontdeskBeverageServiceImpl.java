@@ -10,6 +10,7 @@ import com.restaurant.system.order.entity.Order;
 import com.restaurant.system.order.repository.FrontdeskBeverageItemRepository;
 import com.restaurant.system.order.repository.OrderRepository;
 import com.restaurant.system.order.service.FrontdeskBeverageService;
+import jakarta.persistence.EntityManager;
 import jakarta.transaction.Transactional;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -31,15 +32,18 @@ public class FrontdeskBeverageServiceImpl implements FrontdeskBeverageService {
     private final FrontdeskBeverageItemRepository frontdeskBeverageItemRepository;
     private final OrderRepository orderRepository;
     private final RealtimeEventPublisher realtimeEventPublisher;
+    private final EntityManager entityManager;
 
     public FrontdeskBeverageServiceImpl(
         FrontdeskBeverageItemRepository frontdeskBeverageItemRepository,
         OrderRepository orderRepository,
-        RealtimeEventPublisher realtimeEventPublisher
+        RealtimeEventPublisher realtimeEventPublisher,
+        EntityManager entityManager
     ) {
         this.frontdeskBeverageItemRepository = frontdeskBeverageItemRepository;
         this.orderRepository = orderRepository;
         this.realtimeEventPublisher = realtimeEventPublisher;
+        this.entityManager = entityManager;
     }
 
     @Override
@@ -114,7 +118,7 @@ public class FrontdeskBeverageServiceImpl implements FrontdeskBeverageService {
     public FrontdeskBeverageItemResponse cancelBeverage(Long orderItemId) {
         FrontdeskBeverageItem beverageItem = requireBeverageItemByOrderItemId(orderItemId);
         Order order = loadOrder(beverageItem.order_id);
-        if ("completed".equals(order.status) || "cancelled".equals(order.status)) {
+        if ("cancelled".equals(order.status) || ("completed".equals(order.status) && !order.localPosTakeout())) {
             throw new BusinessException("Beverage item cannot be cancelled after order completion/cancellation");
         }
         if (STATUS_SERVED.equals(beverageItem.status)) {
@@ -135,6 +139,13 @@ public class FrontdeskBeverageServiceImpl implements FrontdeskBeverageService {
         if (beverageItem == null) {
             throw new BusinessException("Frontdesk beverage item not found for order_item_id: " + orderItemId);
         }
+        Order order = orderRepository.findByIdForUpdate(beverageItem.order_id);
+        if (order == null) {
+            throw new BusinessException("Order not found: " + beverageItem.order_id);
+        }
+        // Authorization may have cached the order and task before completion acquired the lock.
+        entityManager.refresh(order);
+        entityManager.refresh(beverageItem);
         return beverageItem;
     }
 

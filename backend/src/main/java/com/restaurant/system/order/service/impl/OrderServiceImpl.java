@@ -526,6 +526,10 @@ public class OrderServiceImpl implements OrderService {
         if (printDispatcherService.hasPrintableContent(PrintModuleCode.HOT_KITCHEN, order.store_id, order.id)) {
             printDispatcherService.dispatchAfterCommit(PrintModuleCode.HOT_KITCHEN, order.store_id, order.id);
         }
+        if (order.localPosTakeout()) {
+            // Close the POS sale while kitchen, beverage, and print fulfillment continues.
+            markOrderCompleted(order, now);
+        }
         return loadOrderResponse(order.id);
     }
 
@@ -589,10 +593,7 @@ public class OrderServiceImpl implements OrderService {
     @Override
     @Transactional
     public OrderUpdateResponse createOrderUpdate(Long id, CreateOrderUpdateRequest request, Long userId) {
-        Order order = orderRepository.findByIdForUpdate(id);
-        if (order == null) {
-            throw new BusinessException("Order not found: " + id);
-        }
+        Order order = requireOrderForUpdate(id);
         requireInStoreOrder(order);
         if (!MODIFIABLE_AFTER_SUBMIT_ORDER_STATUSES.contains(order.status)) {
             throw new BusinessException("Only submitted, preparing, or ready orders can receive an update batch");
@@ -788,12 +789,16 @@ public class OrderServiceImpl implements OrderService {
             frontdeskBeverageItemRepository.save(beverageItem);
         }
 
+        markOrderCompleted(order, now);
+        return loadOrderResponse(order.id);
+    }
+
+    private void markOrderCompleted(Order order, LocalDateTime now) {
         order.status = ORDER_STATUS_COMPLETED;
         order.completed_at = now;
         order.updated_at = now;
         orderRepository.save(order);
         publishOrderEvent("order.completed", order, null, null, null);
-        return loadOrderResponse(order.id);
     }
 
     @Override
@@ -2175,7 +2180,7 @@ public class OrderServiceImpl implements OrderService {
         OrderItemOption noodleOption = findOption(options, OPTION_TYPE_NOODLE_TYPE);
         OrderItemOption spicyOption = findOption(options, OPTION_TYPE_SPICY_LEVEL);
         OrderItemOption soupBaseOption = findOption(options, OPTION_TYPE_SOUP_BASE);
-        String sizeCode = mapSizeCode(sizeOption, printingRules);
+        String sizeCode = mapSizeCode(menuItem.sku, sizeOption, printingRules);
         String baseCode = mapItemBaseCode(menuItem.sku, printingRules);
         String noodleCode = mapNoodleCode(menuItem.sku, noodleOption, printingRules);
         String spicyCode = mapSpicyCode(spicyOption, printingRules);
@@ -2268,13 +2273,13 @@ public class OrderServiceImpl implements OrderService {
         return null;
     }
 
-    private String mapSizeCode(OrderItemOption option, PrintingDisplayRuleContext printingRules) {
+    private String mapSizeCode(String itemSku, OrderItemOption option, PrintingDisplayRuleContext printingRules) {
         String sizeZh = option == null ? null : option.option_name_snapshot_zh;
         if (sizeZh == null || sizeZh.isBlank()) {
             return null;
         }
-        String configured = printingRules.resolveDictionaryOutput(
-            "SIZE",
+        String configured = printingRules.resolveKitchenSizeOutput(
+            itemSku,
             PrintModuleCode.GRAB,
             option.option_code_snapshot,
             option.option_name_snapshot_zh,

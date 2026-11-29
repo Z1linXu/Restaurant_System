@@ -98,12 +98,12 @@ public class KdsServiceImpl implements KdsService {
 
     @Override
     public List<KdsOrderGroupResponse> getPassView(Long storeId) {
-        return buildOrderGroups(orderRepository.findActiveOperationalOrders(storeId));
+        return buildOrderGroups(orderRepository.findActiveOrdersForKds(storeId));
     }
 
     @Override
     public List<FrontdeskBeverageOrderResponse> getFrontdeskBeverageView(Long storeId) {
-        List<Order> activeOrders = new ArrayList<>(orderRepository.findActiveOperationalOrders(storeId));
+        List<Order> activeOrders = new ArrayList<>(orderRepository.findActiveOrdersForKds(storeId));
         List<Order> recentOrders = orderRepository.findRecentFinishedOrders(storeId, PageRequest.of(0, 20));
         for (Order order : recentOrders) {
             if (activeOrders.stream().noneMatch(existing -> existing.id.equals(order.id))) {
