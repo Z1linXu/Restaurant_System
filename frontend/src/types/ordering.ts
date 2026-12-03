@@ -1,3 +1,4 @@
+import type { FixedComboGroupCode } from '../services/alloFixedComboService'
 import type { TemplateOptionGroup } from '../services/templatePlatformService'
 
 export interface LocalizedText {
@@ -98,9 +99,11 @@ export interface OrderLineOptionSnapshot {
   nameFr?: string | null
   priceDelta: number
   quantity: number
+  effectiveTotalQuantity?: number
 }
 
 export interface ItemSelectionState {
+  bogo?: boolean
   groupSelections?: Record<string, Record<string, number>>
   sizeId?: string
   soupBaseId?: string
@@ -117,7 +120,19 @@ export interface ItemSelectionState {
   notes: string
 }
 
+export interface FixedComboComponent {
+  groupCode: FixedComboGroupCode
+  line: OrderLineItem
+}
+
+export interface FixedComboLine {
+  id: number
+  revision?: number
+  components: FixedComboComponent[]
+}
+
 export interface OrderLineItem {
+  fixedCombo?: FixedComboLine
   id: string
   menuItemId: string
   nameEn: string
@@ -340,7 +355,21 @@ export interface BackendOrderResponse {
   kitchen_items: BackendOrderItemResponse[]
 }
 
+export interface BackendFixedComboSnapshot {
+  group_id: string
+  id: number
+  name: string
+  name_zh?: string | null
+  name_fr?: string | null
+  price: number
+  position: number
+  group_code: FixedComboGroupCode
+  revision: number
+}
+
 export interface BackendOrderItemResponse {
+  bogo?: boolean
+  fixed_combo?: BackendFixedComboSnapshot | null
   id: number
   menu_item_id: number
   category_code_snapshot: string | null

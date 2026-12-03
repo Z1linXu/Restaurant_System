@@ -9965,3 +9965,23 @@ Existing frozen tickets and earlier HOT_KITCHEN dispatch intents retain their
 original interpretation. The report print layout excludes internal identifiers and
 formats adjustment times to seconds. Sales report identities remain in protected
 snapshots for idempotent printing.
+
+## Allô promotions and fixed-price combos (V46–V48)
+
+The independent Allô runtime supports a per-item half-price adjustment alongside
+one order-level discount, BOGO with paid and preparation quantities, and
+store-managed fixed-price combo definitions. Combo selections use the current
+menu and existing item option validation, including C6. Every selected portion
+persists as an order item with its own choices and a frozen combo group, name,
+price and revision. Fixed-price cents are allocated evenly across those rows,
+with any remainder assigned in selection order. The kitchen processes each
+actual portion through the existing tasks and printing flow. Reporting sums
+the allocated amounts and actual item quantities.
+
+Additive migrations retain historic order and print snapshots. D2 is retired
+from the sellable catalog and five separate drink items retain its pricing and
+routing configuration. The Combo API has its own definition revisions and
+leaves standard menu cache hashing intact. The same article and preparation
+data feed GRAB and any enabled mirrored HOT KITCHEN assignment. Current receipts
+show package headers, BOGO and any item discount. Original frozen tickets keep
+their existing reprint path. See [API contract](doc/API.md#allô-promotions-and-fixed-price-combos-v46v48).

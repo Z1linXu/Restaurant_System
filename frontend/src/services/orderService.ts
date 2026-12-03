@@ -10,6 +10,8 @@ import type {
 import type { RealtimeUpdateMessage } from '../types/kds'
 import type { PrintJobRecord } from './printingAdminService'
 import { ApiRequestError, apiRequest, getAccessToken } from './apiClient'
+import { fetchFixedCombos, type FixedComboGroupCode } from './alloFixedComboService'
+import { translate } from '../i18n/engine'
 import { manualReprint } from './manualReprintService'
 import { buildOptionSnapshots, mapOptions } from '../utils/orderPricing'
 export { mapOptions } from '../utils/orderPricing'
@@ -77,7 +79,9 @@ export interface OrderPrintJobCoordinator {
   cancel: () => void
 }
 
-export interface IdempotentOrderItemPayload {
+interface StandardOrderItemPayload {
+  fixed_combo_id?: never
+  bogo?: true
   menu_item_id: number
   item_name_snapshot_zh: string
   item_name_snapshot_en: string
@@ -102,6 +106,26 @@ export interface IdempotentOrderItemPayload {
     quantity: number
   }[]
 }
+
+interface FixedComboOrderItemPayload {
+  menu_item_id?: never
+  unit_price_snapshot?: never
+  options?: never
+  bogo?: never
+  fixed_combo_id: number
+  fixed_combo_revision?: number
+  quantity: 1
+  fixed_combo_components: {
+    group_code: FixedComboGroupCode
+    menu_item_id: number
+    quantity: 1
+    options: StandardOrderItemPayload['options']
+    notes: string | null
+    bogo?: true
+  }[]
+}
+
+export type IdempotentOrderItemPayload = StandardOrderItemPayload | FixedComboOrderItemPayload
 
 export interface IdempotentOrderSubmitPayload {
   order_notes?: string
@@ -156,12 +180,40 @@ function sleep(ms: number, signal?: AbortSignal) {
   })
 }
 
+function freezeItemOptions(item: OrderLineItem, menuItem: MenuItem | undefined) {
+  const snapshots = item.optionSnapshots ?? (menuItem ? buildOptionSnapshots(menuItem, item.selection) : null)
+  if (!snapshots) throw new Error(`本机草稿缺少菜品 ${item.menuItemId} 的提交快照。`)
+  return snapshots.map((option) => ({
+    option_id: Number(option.optionId),
+    option_type_snapshot: option.optionType,
+    option_code_snapshot: option.optionCode,
+    option_group_snapshot: option.optionGroup,
+    parent_option_id_snapshot: option.parentOptionId == null ? null : Number(option.parentOptionId),
+    option_name_snapshot_zh: option.nameZh,
+    option_name_snapshot_en: option.nameEn,
+    option_price_snapshot: option.priceDelta,
+    quantity: option.quantity,
+  }))
+}
+
 // First submission and add-only updates serialize the same captured line quote.
 export function mapFrozenOrderItem(item: OrderLineItem, catalogItems: MenuItem[]): IdempotentOrderItemPayload {
+  if (item.fixedCombo) {
+    return {
+      fixed_combo_id: item.fixedCombo.id,
+      fixed_combo_revision: item.fixedCombo.revision,
+      quantity: 1,
+      fixed_combo_components: item.fixedCombo.components.map(({ groupCode, line }) => ({
+        group_code: groupCode,
+        menu_item_id: Number(line.menuItemId),
+        quantity: 1,
+        notes: line.notes.trim() || null,
+        options: freezeItemOptions(line, catalogItems.find((candidate) => candidate.id === line.menuItemId)),
+        ...(line.selection.bogo ? { bogo: true as const } : {}),
+      })),
+    }
+  }
   const menuItem = catalogItems.find((candidate) => candidate.id === item.menuItemId)
-  const snapshots = item.optionSnapshots
-    ?? (menuItem ? buildOptionSnapshots(menuItem, item.selection) : null)
-  if (!snapshots) throw new Error(`本机草稿缺少菜品 ${item.menuItemId} 的提交快照。`)
   return {
     menu_item_id: Number(item.menuItemId),
     item_name_snapshot_zh: item.nameZh,
@@ -177,18 +229,19 @@ export function mapFrozenOrderItem(item: OrderLineItem, catalogItems: MenuItem[]
     combo_group_no: null,
     combo_role: 'standalone',
     notes: item.notes.trim() || null,
-    options: snapshots.map((option) => ({
-      option_id: Number(option.optionId),
-      option_type_snapshot: option.optionType,
-      option_code_snapshot: option.optionCode,
-      option_group_snapshot: option.optionGroup,
-      parent_option_id_snapshot: option.parentOptionId == null ? null : Number(option.parentOptionId),
-      option_name_snapshot_zh: option.nameZh,
-      option_name_snapshot_en: option.nameEn,
-      option_price_snapshot: option.priceDelta,
-      quantity: option.quantity,
-    })),
+    options: freezeItemOptions(item, menuItem),
+    ...(item.selection.bogo ? { bogo: true } : {}),
   }
+}
+
+async function requirePromotionSupport(items: IdempotentOrderItemPayload[], storeId?: number) {
+  if (!items.some((item) => item.bogo || item.fixed_combo_id != null)) return
+  try {
+    if (storeId != null && Array.isArray(await fetchFixedCombos(storeId))) return
+  } catch (error) {
+    if (!(error instanceof ApiRequestError) || ![404, 405].includes(error.status)) throw error
+  }
+  throw new ApiRequestError(503, translate('promotion.unavailable'), undefined, undefined, 'ALLO_PROMOTIONS_UNAVAILABLE')
 }
 
 export async function findDraftOrderByTableSlot(storeId: number, slotLabel: string) {
@@ -424,6 +477,7 @@ export async function submitDraftOrder(orderId: number) {
 }
 
 export async function submitIdempotentOrder(payload: IdempotentOrderSubmitPayload) {
+  await requirePromotionSupport(payload.items, payload.store_id)
   return request<IdempotentOrderSubmitResult>(
     `/api/v1/stores/${payload.store_id}/orders/idempotent-submit`,
     {
@@ -477,11 +531,14 @@ export async function submitOrderUpdate(
   catalogItems: MenuItem[],
   noteUpdate?: { orderNotes: string; expectedRevision: number },
   frozenPayload?: FrozenOrderUpdatePayload,
+  storeId?: number,
 ) {
+  const payload = frozenPayload ?? buildOrderUpdatePayload(idempotencyKey, items, catalogItems, noteUpdate)
+  await requirePromotionSupport(payload.items, storeId)
   return request<BackendOrderUpdateResponse>(`/api/v1/orders/${orderId}/updates`, {
     method: 'POST',
     headers: buildHeaders(),
-    body: JSON.stringify(frozenPayload ?? buildOrderUpdatePayload(idempotencyKey, items, catalogItems, noteUpdate)),
+    body: JSON.stringify(payload),
   })
 }
 

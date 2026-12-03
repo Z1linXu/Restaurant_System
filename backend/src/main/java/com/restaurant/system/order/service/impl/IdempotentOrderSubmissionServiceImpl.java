@@ -166,6 +166,9 @@ public class IdempotentOrderSubmissionServiceImpl implements IdempotentOrderSubm
             if (itemRequest.quantity == null || itemRequest.quantity < 1) {
                 throw badRequest("ITEM_QUANTITY_INVALID", "Item quantity must be at least one");
             }
+            // The combo service resolves the package and validates each actual component in
+            // the same order transaction. A package itself is never a menu item.
+            if (itemRequest.fixed_combo_id != null) continue;
             MenuItem item = menuItemRepository.findById(itemRequest.menu_item_id).orElse(null);
             if (item != null && !request.store_id.equals(item.store_id)) {
                 throw conflict("STORE_MISMATCH", "Menu item belongs to another store");

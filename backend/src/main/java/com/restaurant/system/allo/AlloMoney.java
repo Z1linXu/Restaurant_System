@@ -20,15 +20,19 @@ public final class AlloMoney {
     public static BigDecimal effectiveLine(OrderItem i) {
         if (effectiveQuantity(i) == 0) return cents(BigDecimal.ZERO);
         // Retain deterministic cent allocation even for historical non-divisible totals.
-        return cents(i.line_amount).multiply(BigDecimal.valueOf(effectiveQuantity(i)))
-            .divide(BigDecimal.valueOf(i.quantity), 2, RoundingMode.HALF_UP);
+        return originalLineShare(i, effectiveQuantity(i));
+    }
+
+    private static BigDecimal originalLineShare(OrderItem item, int quantity) {
+        return cents(item.line_amount).multiply(BigDecimal.valueOf(quantity))
+            .divide(BigDecimal.valueOf(item.quantity), 2, RoundingMode.HALF_UP);
     }
     public static int originalOptionQuantity(OrderItem item, OrderItemOption option) {
-        return Math.multiplyExact(item.quantity, perServing(option));
+        return Math.multiplyExact(AlloPromotions.preparationQuantity(item), perServing(option));
     }
 
     public static int effectiveOptionQuantity(OrderItem item, OrderItemOption option) {
-        return Math.max(0, Math.multiplyExact(effectiveQuantity(item), perServing(option)) - option.voided_quantity);
+        return Math.max(0, Math.multiplyExact(effectiveQuantity(item), perPaidServing(item, option)) - option.voided_quantity);
     }
 
     public static boolean canVoidOption(OrderItemOption option) {
@@ -45,6 +49,10 @@ public final class AlloMoney {
         return option.quantity == null ? 1 : option.quantity;
     }
 
+    public static int perPaidServing(OrderItem item, OrderItemOption option) {
+        return Math.multiplyExact(perServing(option), Boolean.TRUE.equals(item.bogo) ? 2 : 1);
+    }
+
     public static Map<Long, List<OrderItemOption>> optionsByItem(List<OrderItemOption> options) {
         return options.stream().collect(Collectors.groupingBy(option -> option.order_item_id));
     }
@@ -53,12 +61,33 @@ public final class AlloMoney {
         BigDecimal result = effectiveLine(item);
         for (var option : options) {
             if (option.voided_quantity == 0) continue;
-            int removed = Math.min(option.voided_quantity, Math.multiplyExact(effectiveQuantity(item), perServing(option)));
-            result = result.subtract(cents(option.price_delta).multiply(BigDecimal.valueOf(removed)));
+            int removed = Math.min(option.voided_quantity, Math.multiplyExact(effectiveQuantity(item), perPaidServing(item, option)));
+            result = result.subtract(AlloPromotions.chargedOptionPrice(item, option).multiply(BigDecimal.valueOf(removed)));
         }
         // Old non-divisible snapshot totals can leave a rounding cent at the boundary.
         return result.max(cents(BigDecimal.ZERO));
     }
+    public static int halfDiscountQuantity(OrderItem item) {
+        return item.half_discount_quantity == 0 ? 0 : Math.min(item.half_discount_quantity, effectiveQuantity(item));
+    }
+
+    public static BigDecimal halfDiscountAmount(OrderItem item, List<OrderItemOption> options) {
+        if (item.half_discount_amount != null) return item.half_discount_amount;
+        int discounted = halfDiscountQuantity(item);
+        if (discounted == 0) return cents(null);
+
+        BigDecimal selectedGross = originalLineShare(item, discounted);
+        for (var option : options) {
+            if (option.voided_quantity == 0) continue;
+            // Identical servings are interchangeable. Allocate remaining add-ons
+            // to discounted servings first, in the same order as serving voids.
+            int missing = Math.max(0, Math.multiplyExact(discounted, perPaidServing(item, option))
+                - effectiveOptionQuantity(item, option));
+            selectedGross = selectedGross.subtract(AlloPromotions.chargedOptionPrice(item, option).multiply(BigDecimal.valueOf(missing)));
+        }
+        return cents(selectedGross.max(BigDecimal.ZERO).divide(BigDecimal.valueOf(2)));
+    }
+
     public static void validateDiscount(String type, BigDecimal value) {
         if (!Set.of("PERCENT", "AMOUNT").contains(type == null ? "" : type) || value == null
             || value.scale() > 2 || value.signum() < 0 || value.compareTo(new BigDecimal("999999.99")) > 0
@@ -66,13 +95,19 @@ public final class AlloMoney {
             throw new BusinessException("DISCOUNT_INVALID");
     }
     public static Amounts calculate(BigDecimal gross, String type, BigDecimal value, boolean completed) {
+        return calculate(gross, BigDecimal.ZERO, type, value, completed);
+    }
+
+    public static Amounts calculate(BigDecimal gross, BigDecimal itemDiscount, String type, BigDecimal value, boolean completed) {
         gross = cents(gross);
-        BigDecimal discount = BigDecimal.ZERO;
+        itemDiscount = cents(itemDiscount).min(gross);
+        BigDecimal afterItemDiscount = gross.subtract(itemDiscount);
+        BigDecimal orderDiscount = BigDecimal.ZERO;
         if (type != null) {
-            validateDiscount(type,value);
-            discount = "PERCENT".equals(type) ? gross.multiply(value).movePointLeft(2) : value;
+            validateDiscount(type, value);
+            orderDiscount = "PERCENT".equals(type) ? afterItemDiscount.multiply(value).movePointLeft(2) : value;
         }
-        discount = cents(discount).min(gross);
+        BigDecimal discount = itemDiscount.add(cents(orderDiscount).min(afterItemDiscount));
         BigDecimal net = gross.subtract(discount);
         BigDecimal tax = TaxCalculator.calculateTax(net);
         BigDecimal total = net.add(tax);
@@ -93,10 +128,24 @@ public final class AlloMoney {
         return items.stream().filter(i -> effectiveQuantity(i)>0).map(i -> {
             var copy = AlloCopies.copy(i, new OrderItem());
             copy.quantity = effectiveQuantity(i);
-            copy.line_amount = effectiveLine(i, byItem.getOrDefault(i.id, List.of()));
+            var choices = byItem.getOrDefault(i.id, List.of());
+            copy.line_amount = effectiveLine(i, choices);
+            copy.half_discount_quantity = halfDiscountQuantity(i);
+            if (copy.half_discount_quantity > 0) copy.half_discount_amount = halfDiscountAmount(i, choices);
             copy.voided_quantity = 0;
             return copy;
         }).toList();
+    }
+
+    public static List<OrderItem> effectiveSalesItems(List<OrderItem> items, List<OrderItemOption> options) {
+        var lines = effectiveItems(items, options);
+        for (var line : lines) {
+            if (line.half_discount_amount != null) {
+                line.line_amount = line.line_amount.subtract(line.half_discount_amount);
+            }
+            line.quantity = AlloPromotions.preparationQuantity(line);
+        }
+        return lines;
     }
 
     public static List<OrderItemOption> effectiveOptions(List<OrderItem> items, List<OrderItemOption> options) {
@@ -112,8 +161,9 @@ public final class AlloMoney {
             int quantity = effectiveOptionQuantity(item, option);
             if (quantity == 0) continue;
             var copy = AlloCopies.copy(option, new OrderItemOption());
-            int servings = effectiveQuantity(item);
+            int servings = Math.multiplyExact(effectiveQuantity(item), Boolean.TRUE.equals(item.bogo) ? 2 : 1);
             copy.quantity = Math.max(1, quantity / servings);
+            copy.voided_quantity = 0;
             if (quantity % servings != 0) copy.effective_total_quantity = quantity;
             effective.add(copy);
         }

@@ -1,6 +1,7 @@
 package com.restaurant.system.order.dto;
 
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import java.math.BigDecimal;
@@ -12,8 +13,21 @@ public class CreateOrderItemRequest {
     // Only accepted by the internal Kitchen Mirror path; ordinary POS rejects this field.
     public ExternalKitchenSnapshot external_kitchen_snapshot;
 
-    @NotNull
     public Long menu_item_id;
+
+    public Boolean bogo;
+    public Long fixed_combo_id;
+    public Long fixed_combo_revision;
+    public String group_code;
+
+    @Valid
+    public List<@NotNull CreateOrderItemRequest> fixed_combo_components;
+
+    @AssertTrue(message = "Choose a menu item or a fixed-price combo")
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    public boolean isItemIdentityPresent() {
+        return (menu_item_id != null) != (fixed_combo_id != null);
+    }
 
     public String item_name_snapshot_zh;
 

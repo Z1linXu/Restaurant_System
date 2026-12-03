@@ -30,7 +30,9 @@ public final class AlloReceiptSupport {
         for(var i:r.order_items) {
             String key=identity(i,options.getOrDefault(i.id,List.of()));
             // A line with unevenly distributed remaining add-ons has no uniform serving to merge.
-            if (i.menu_item_id == null || options.getOrDefault(i.id, List.of()).stream().anyMatch(o -> o.effective_total_quantity != null)) {
+            if (i.menu_item_id == null || i.fixedCombo != null || Boolean.TRUE.equals(i.bogo)
+                    || i.half_discount_amount != null
+                    || options.getOrDefault(i.id, List.of()).stream().anyMatch(o -> o.effective_total_quantity != null)) {
                 key += "|id=" + i.id;
             }
             var current=groups.get(key);

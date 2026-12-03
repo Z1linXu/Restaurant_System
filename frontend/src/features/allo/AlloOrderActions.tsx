@@ -10,7 +10,7 @@ import {
 
 const button = 'min-h-12 rounded-xl border border-stone-200 bg-white px-4 py-3 font-bold disabled:opacity-45'
 const primary = 'min-h-12 rounded-xl bg-[var(--primary)] px-4 py-3 font-bold text-white disabled:opacity-45'
-type Panel = 'menu' | 'void' | 'discount' | 'coupon' | 'editor' | 'manage'
+type Panel = 'menu' | 'void' | 'discount' | 'itemDiscount' | 'removeItemDiscount' | 'coupon' | 'editor' | 'manage'
 type Editor = { kind: 'custom' | 'discount' | 'coupon'; draft: PresetDraft; value: string }
 type Counts = Record<number, number>
 
@@ -113,9 +113,11 @@ export function AlloOrderActions({ store, id, onClose, onChanged }: {
       action,
       reason,
     }
-    if (action === 'VOID_ITEMS') {
+    if (action === 'VOID_ITEMS' || action === 'ITEM_HALF_OFF' || action === 'REMOVE_ITEM_HALF_OFF') {
       request.items = Object.entries(selectedItems).filter(([, quantity]) => quantity > 0)
         .map(([id, quantity]) => ({ item_id: Number(id), quantity }))
+    }
+    if (action === 'VOID_ITEMS') {
       request.addons = Object.entries(selectedAddons).filter(([, quantity]) => quantity > 0)
         .map(([id, quantity]) => ({ option_id: Number(id), quantity }))
     }
@@ -182,7 +184,17 @@ export function AlloOrderActions({ store, id, onClose, onChanged }: {
     })
   }
 
+  function openItemPicker(panel: 'void' | 'itemDiscount' | 'removeItemDiscount') {
+    setSelectedItems({})
+    setSelectedAddons({})
+    setPanel(panel)
+  }
+
   const selected = Object.values(selectedItems).some(Boolean) || Object.values(selectedAddons).some(Boolean)
+  const selectingDiscount = panel === 'itemDiscount' || panel === 'removeItemDiscount'
+  const removingDiscount = panel === 'removeItemDiscount'
+  const itemDiscountLabel = label({ en: 'Item 50% OFF', zh: '单品 50% OFF', fr: 'Article à −50 %' })
+  const removeItemDiscountLabel = label({ en: 'Remove item discount', zh: '移除单品五折', fr: 'Retirer le rabais article' })
   const appliedCoupon = Boolean(detail?.order.discount_coupon_id)
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 p-4">
@@ -198,14 +210,29 @@ export function AlloOrderActions({ store, id, onClose, onChanged }: {
             <OrderAmounts amounts={detail.amounts} />
             <p className="text-sm text-stone-600">按门店规则记账的已收金额，未按现金/银行卡核对</p>
             {detail.order.discount_name && (
-              <p className="mt-2 font-semibold">{appliedCoupon ? 'Coupon' : '折扣'} · {detail.order.discount_name}</p>
+              <p className="mt-2 font-semibold">
+                {appliedCoupon ? 'Coupon' : '折扣'} · {detail.order.discount_name}
+                {detail.order_discount_amount != null && ' · −' + money(detail.order_discount_amount)}
+              </p>
+            )}
+            {(detail.item_discount_amount ?? 0) > 0 && (
+              <p className="mt-2 font-semibold">{itemDiscountLabel} · −{money(detail.item_discount_amount)}</p>
             )}
             {pending ? (
               <div className="my-5 rounded-2xl bg-red-50 p-4">
                 <h3 className="text-xl font-bold">确认{actionLabel(pending.request.action)}</h3>
                 <p>含税金额 {money(pending.before.total)} → {money(pending.after.total)}</p>
                 <p>账面已收调整 {money(pending.after.collected - pending.before.collected)}</p>
-                {!!pending.items.length && <p>{pending.items.map(row => `${row.name} ×${row.quantity}`).join('、')}</p>}
+                {pending.items.map((row, index) => (
+                  <p key={index}>
+                    {row.name} ×{row.quantity}
+                    {row.net != null && (
+                      <span className="ml-2">
+                        {money(row.gross)} − {money(row.half_discount_amount_after)} = {money(row.net)}
+                      </span>
+                    )}
+                  </p>
+                ))}
                 {pending.discount_name && <p>{pending.discount_name}</p>}
                 <p className="my-3">{detail.printing_notice}</p>
                 <div className="flex flex-wrap gap-2">
@@ -216,7 +243,7 @@ export function AlloOrderActions({ store, id, onClose, onChanged }: {
             ) : detail.editable ? (
               <>
                 <nav className="my-5 flex flex-wrap gap-2">
-                  <button className={button} disabled={busy} onClick={() => setPanel('void')}>删除订单 / 菜品</button>
+                  <button className={button} disabled={busy} onClick={() => openItemPicker('void')}>删除订单 / 菜品</button>
                   <button className={button} disabled={busy} onClick={() => setPanel('discount')}>加折扣</button>
                   <button className={button} disabled={busy} onClick={() => setPanel('coupon')}>Coupon</button>
                   {detail.order.discount_type && (
@@ -258,18 +285,45 @@ export function AlloOrderActions({ store, id, onClose, onChanged }: {
                     </div>
                   </div>
                 )}
+                {selectingDiscount && (
+                  <div className="space-y-3">
+                    <h3 className="font-bold">{removingDiscount ? removeItemDiscountLabel : itemDiscountLabel}</h3>
+                    {detail.items.map(item => {
+                      const discounted = item.half_discount_quantity ?? 0
+                      const max = removingDiscount ? discounted : remaining(item) - discounted
+                      if (max <= 0) return null
+                      const name = withMenuCode(item.item_sku_snapshot, label({
+                        zh: item.item_name_snapshot_zh, en: item.item_name_snapshot_en, fr: item.item_name_snapshot_fr,
+                      }))
+                      return (
+                        <QuantityChoice key={item.id} name={name} count={selectedItems[item.id] ?? 0} max={max}
+                          disabled={busy} onChange={quantity => setSelectedItems(current => ({ ...current, [item.id]: quantity }))} />
+                      )
+                    })}
+                    <button className={primary} disabled={busy || !selected}
+                      onClick={() => preview(removingDiscount ? 'REMOVE_ITEM_HALF_OFF' : 'ITEM_HALF_OFF')}>
+                      {label({ en: 'Preview discount', zh: '预览折扣', fr: 'Aperçu du rabais' })}
+                    </button>
+                  </div>
+                )}
                 {panel === 'discount' && (
                   <div className="grid grid-cols-2 gap-3">
+                    {detail.item_discount_amount != null && detail.items.some(item => remaining(item) > (item.half_discount_quantity ?? 0)) && (
+                      <button className={button} disabled={busy} onClick={() => openItemPicker('itemDiscount')}>{itemDiscountLabel}</button>
+                    )}
+                    {detail.items.some(item => (item.half_discount_quantity ?? 0) > 0) && (
+                      <button className={button} disabled={busy} onClick={() => openItemPicker('removeItemDiscount')}>{removeItemDiscountLabel}</button>
+                    )}
                     {[10, 20, 50].map(value => (
                       <button className={button} disabled={busy} key={value}
                         onClick={() => preview('DISCOUNT', { name: `${value}% Off`, discount_type: 'PERCENT', value, enabled: true })}>
-                        {value}% Off
+                        {label({ en: 'Order', zh: '整单', fr: 'Commande' })} {value}% OFF
                       </button>
                     ))}
                     {[1, 5, 10].map(value => (
                       <button className={button} disabled={busy} key={`amount-${value}`}
-                        onClick={() => preview('DISCOUNT', { name: `${money(value)} Off`, discount_type: 'AMOUNT', value, enabled: true })}>
-                        {money(value)} Off
+                        onClick={() => preview('DISCOUNT', { name: '$' + value + ' OFF', discount_type: 'AMOUNT', value, enabled: true })}>
+                        {label({ en: 'Order', zh: '整单', fr: 'Commande' })} ${value} OFF
                       </button>
                     ))}
                     {presets.filter(p => p.enabled).map(p => (

@@ -68,6 +68,16 @@ public class OrderSubmissionHashServiceImpl implements OrderSubmissionHashServic
             payload.put("item_sku_snapshot", normalize(item.item_sku_snapshot));
             payload.put("item_type_snapshot", normalize(item.item_type_snapshot));
         }
+        if (Boolean.TRUE.equals(item.bogo)) payload.put("bogo", true);
+        if (item.fixed_combo_id != null) {
+            payload.put("fixed_combo_id", item.fixed_combo_id);
+            payload.put("fixed_combo_revision", item.fixed_combo_revision);
+            List<CreateOrderItemRequest> components = item.fixed_combo_components == null
+                ? List.of() : item.fixed_combo_components;
+            payload.put("fixed_combo_components", components.stream()
+                .map(component -> itemPayload(component, legacy)).toList());
+        }
+        if (item.group_code != null) payload.put("group_code", item.group_code);
         payload.put("quantity", item.quantity);
         payload.put("combo_group_no", item.combo_group_no);
         payload.put("combo_role", normalize(item.combo_role));

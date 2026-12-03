@@ -61,8 +61,15 @@ public class AlloSalesService {
     private void recalculate(Order o, List<OrderItem> lines, Map<Long, List<OrderItemOption>> byItem) {
         BigDecimal gross = lines.stream().map(line -> AlloMoney.effectiveLine(line, byItem.getOrDefault(line.id, List.of())))
             .reduce(BigDecimal.ZERO, BigDecimal::add);
-        var m=AlloMoney.calculate(gross,o.discount_type,o.discount_value,"completed".equals(o.status));
+        var m = AlloMoney.calculate(gross, itemDiscountTotal(lines, byItem), o.discount_type,
+            o.discount_value, "completed".equals(o.status));
         o.subtotal_amount=m.gross();o.discount_amount=m.discount();o.tax_amount=m.tax();o.total_amount=m.total();
+    }
+
+    private BigDecimal itemDiscountTotal(List<OrderItem> lines, Map<Long, List<OrderItemOption>> byItem) {
+        return lines.stream()
+            .map(line -> AlloMoney.halfDiscountAmount(line, byItem.getOrDefault(line.id, List.of())))
+            .reduce(AlloMoney.cents(null), BigDecimal::add);
     }
 
     private List<OrderItemOption> loadOptions(List<OrderItem> lines) {
@@ -72,7 +79,8 @@ public class AlloSalesService {
     public boolean hasFinancialAdjustment(Order order) {
         if (order.discount_type != null) return true;
         List<OrderItem> lines = items.findAllByOrderId(order.id);
-        return lines.stream().anyMatch(i -> i.voided_quantity != null && i.voided_quantity > 0)
+        return lines.stream().anyMatch(i -> AlloMoney.halfDiscountQuantity(i) > 0
+                || i.voided_quantity != null && i.voided_quantity > 0)
             || loadOptions(lines).stream().anyMatch(o -> o.voided_quantity > 0);
     }
 
@@ -116,7 +124,14 @@ public class AlloSalesService {
         row.put("item_name_snapshot_fr", item.item_name_snapshot_fr);
         row.put("notes", item.notes);
         row.put("line_amount", item.line_amount);
-        row.put("effective_line_amount", cancelled ? AlloMoney.cents(null) : AlloMoney.effectiveLine(item, choices));
+        BigDecimal gross = cancelled ? AlloMoney.cents(null) : AlloMoney.effectiveLine(item, choices);
+        BigDecimal itemDiscount = cancelled ? AlloMoney.cents(null) : AlloMoney.halfDiscountAmount(item, choices);
+        row.put("effective_line_amount", gross);
+        row.put("half_discount_quantity", cancelled ? 0 : AlloMoney.halfDiscountQuantity(item));
+        row.put("half_discount_amount", itemDiscount);
+        row.put("net_line_amount", gross.subtract(itemDiscount));
+        row.put("bogo", Boolean.TRUE.equals(item.bogo));
+        row.put("fixed_combo", item.fixedCombo);
         row.put("options", choices.stream().map(option -> {
             int original = AlloMoney.originalOptionQuantity(item, option);
             int active = cancelled ? 0 : AlloMoney.effectiveOptionQuantity(item, option);
@@ -126,9 +141,12 @@ public class AlloSalesService {
             choice.put("option_name_snapshot_en", option.option_name_snapshot_en);
             choice.put("option_name_snapshot_fr", option.option_name_snapshot_fr);
             choice.put("quantity", original);
-            choice.put("per_serving", option.quantity == null ? 1 : option.quantity);
+            choice.put("per_serving", AlloMoney.perPaidServing(item, option));
             choice.put("voided_quantity", original - active);
             choice.put("is_addon", AlloMoney.canVoidOption(option));
+            choice.put("charge_amount", AlloMoney.canVoidOption(option)
+                ? AlloPromotions.chargedOptionPrice(item, option).multiply(BigDecimal.valueOf(active))
+                : AlloMoney.cents(null));
             choice.put("standalone_voided_quantity", option.voided_quantity);
             return choice;
         }).toList());
@@ -143,7 +161,11 @@ public class AlloSalesService {
         boolean cancelled = "cancelled".equals(o.status);
         Map<String,Object> result=new LinkedHashMap<>();
         result.put("order", o);
-        result.put("amounts", cancelled ? AlloMoney.calculate(BigDecimal.ZERO, null, null, false) : AlloMoney.determined(o));
+        var amounts = cancelled ? AlloMoney.calculate(BigDecimal.ZERO, null, null, false) : AlloMoney.determined(o);
+        var itemDiscount = cancelled ? AlloMoney.cents(null) : itemDiscountTotal(lines, byItem);
+        result.put("amounts", amounts);
+        result.put("item_discount_amount", itemDiscount);
+        result.put("order_discount_amount", amounts.discount().subtract(itemDiscount));
         result.put("items", lines.stream().map(i -> itemDetail(i, byItem.getOrDefault(i.id, List.of()), cancelled)).toList());
         result.put("business_date", businessDate(o));
         result.put("editable", today(o.store_id).equals(businessDate(o)) && !o.kitchenMirror() && o.external_source == null
@@ -179,13 +201,16 @@ public class AlloSalesService {
         if (!today(o.store_id).equals(businessDate(o)) || o.kitchenMirror() || o.external_source!=null
             || Set.of("draft","cancelled").contains(o.status)) throw conflict("CURRENT_BUSINESS_DAY_ORDER_REQUIRED");
         if(!Objects.equals(o.current_revision == null ? 0 : o.current_revision,r.expected_revision()))throw conflict("ORDER_REVISION_STALE");
-        var before=AlloMoney.determined(o); var beforeSnapshot=financialSnapshot(o);
+        var before = AlloMoney.determined(o);
         List<OrderItem> lines = items.findAllByOrderId(id);
         List<OrderItemOption> choices = loadOptions(lines);
         if (preview) {
             lines = lines.stream().map(i -> AlloCopies.copy(i, new OrderItem())).toList();
             choices = choices.stream().map(i -> AlloCopies.copy(i, new OrderItemOption())).toList();
         }
+        var byItem = AlloMoney.optionsByItem(choices);
+        var itemDiscountBefore = itemDiscountTotal(lines, byItem);
+        var beforeSnapshot = preview ? null : financialSnapshot(o, itemDiscountBefore);
         List<Map<String,Object>> changes=new ArrayList<>();
         List<OrderItemOption> modifiedAddons = new ArrayList<>();
         if ("VOID_ORDER".equals(r.action()) || "VOID_ITEMS".equals(r.action())) {
@@ -223,6 +248,8 @@ public class AlloSalesService {
                 voidAddons(r.addons(), lines, choices, changes, modifiedAddons);
             }
             if(lines.stream().noneMatch(i->AlloMoney.effectiveQuantity(i)>0))o.status="cancelled";
+        } else if ("ITEM_HALF_OFF".equals(r.action()) || "REMOVE_ITEM_HALF_OFF".equals(r.action())) {
+            adjustItemHalfDiscount(r.items(), lines, byItem, changes, "REMOVE_ITEM_HALF_OFF".equals(r.action()));
         } else if ("DISCOUNT".equals(r.action())) {
             AlloMoney.validateDiscount(r.discount_type(),r.discount_value());
             if(r.discount_name()==null||r.discount_name().isBlank()||r.discount_name().length()>120)throw new BusinessException("DISCOUNT_NAME_INVALID");
@@ -238,10 +265,12 @@ public class AlloSalesService {
             o.discount_coupon_id = null;
         }
         else throw new BusinessException("ADJUSTMENT_ACTION_INVALID");
-        recalculate(o, lines, AlloMoney.optionsByItem(choices));
+        recalculate(o, lines, byItem);
         o.current_revision=(o.current_revision==null?0:o.current_revision)+1;o.updated_at=LocalDateTime.now();
         var after=AlloMoney.determined(o);
-        if(preview)return Map.of("before",before,"after",after,"items",changes,
+        var itemDiscountAfter = itemDiscountTotal(lines, byItem);
+        if (preview) return Map.of("before", before, "after", after, "items", changes,
+            "item_discount_before", itemDiscountBefore, "item_discount_after", itemDiscountAfter,
             "discount_name", Objects.toString(o.discount_name, ""));
         items.saveAll(lines);
         if (!modifiedAddons.isEmpty()) options.saveAll(modifiedAddons);
@@ -251,19 +280,21 @@ public class AlloSalesService {
             insert into allo_order_adjustments(store_id,order_id,business_date,request_key,request_hash,actor_id,actor_name,
             action,reason,before_snapshot,after_snapshot,item_changes,collected_delta,created_at)
             values (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            """,o.store_id,id,businessDate(o),r.request_key(),hash,actorId,actorName,r.action(),r.reason(),write(beforeSnapshot),write(financialSnapshot(o)),
+            """,o.store_id,id,businessDate(o),r.request_key(),hash,actorId,actorName,r.action(),r.reason(),write(beforeSnapshot),write(financialSnapshot(o, itemDiscountAfter)),
             write(changes),after.collected().subtract(before.collected()),o.updated_at);
         analytics.rebuildForDate(businessDate(o),o.store_id);
         // Queue policy: preserve already-frozen physical intent and lease states. Never reset or reprint.
         // Original operational tasks remain the original production instruction; no cancellation notice or stock replay.
         return detail(id);
     }
-    private Map<String,Object> financialSnapshot(Order o) {
+    private Map<String,Object> financialSnapshot(Order o, BigDecimal itemDiscount) {
         var m=AlloMoney.determined(o);var snapshot=new LinkedHashMap<String,Object>();
         snapshot.put("gross",m.gross());snapshot.put("discount",m.discount());snapshot.put("net",m.net());snapshot.put("tax",m.tax());snapshot.put("total",m.total());snapshot.put("collected",m.collected());
         var rule=new LinkedHashMap<String,Object>();rule.put("type",o.discount_type);rule.put("value",o.discount_value);rule.put("name",o.discount_name);
         rule.put("coupon_id", o.discount_coupon_id);
         snapshot.put("discount_rule",rule);
+        snapshot.put("item_discount", itemDiscount);
+        snapshot.put("order_discount", m.discount().subtract(itemDiscount));
         snapshot.put("print_policy","PRESERVE_EXISTING_INTENT_AND_LEASE_NO_CANCEL_TICKET_NO_AUTOMATIC_REPRINT");
         snapshot.put("print_jobs",db.queryForList("select id,status,module_code,receipt_type from print_jobs where store_id=? and order_id=? order by id",o.store_id,o.id));
         snapshot.put("dispatch_events",db.queryForList("select id,status,module_code from order_dispatch_outbox where store_id=? and order_id=? order by id",o.store_id,o.id));
@@ -272,9 +303,44 @@ public class AlloSalesService {
     private void voidLine(OrderItem i,int n,List<Map<String,Object>> changes) {
         if(n==0)return;
         i.voided_quantity=(i.voided_quantity==null?0:i.voided_quantity)+n;
+        i.half_discount_quantity = AlloMoney.halfDiscountQuantity(i);
         changes.add(Map.of("item_id",i.id,"name",i.item_name_snapshot_zh==null?String.valueOf(i.menu_item_id):i.item_name_snapshot_zh,"quantity",n));
 
     }
+    private void adjustItemHalfDiscount(List<VoidLine> selected, List<OrderItem> lines,
+                                        Map<Long, List<OrderItemOption>> byItem,
+                                        List<Map<String, Object>> changes, boolean remove) {
+        if (selected == null || selected.isEmpty() || selected.size() > 300) {
+            throw new BusinessException("ITEM_DISCOUNT_SELECTION_REQUIRED");
+        }
+        var linesById = new HashMap<Long, OrderItem>();
+        lines.forEach(line -> linesById.put(line.id, line));
+        var used = new HashSet<Long>();
+        for (var selection : selected) {
+            if (selection == null || selection.item_id() == null || selection.quantity() == null
+                || selection.quantity() < 1 || !used.add(selection.item_id())) {
+                throw new BusinessException("ITEM_DISCOUNT_QUANTITY_INVALID");
+            }
+            var item = linesById.get(selection.item_id());
+            if (item == null) throw new BusinessException("ITEM_DISCOUNT_SCOPE_INVALID");
+            int discounted = AlloMoney.halfDiscountQuantity(item);
+            int available = remove ? discounted : AlloMoney.effectiveQuantity(item) - discounted;
+            if (selection.quantity() > available) throw conflict("ITEM_DISCOUNT_QUANTITY_INVALID");
+
+            var choices = byItem.getOrDefault(item.id, List.of());
+            var before = AlloMoney.halfDiscountAmount(item, choices);
+            var gross = AlloMoney.effectiveLine(item, choices);
+            item.half_discount_quantity = discounted + (remove ? -selection.quantity() : selection.quantity());
+            var after = AlloMoney.halfDiscountAmount(item, choices);
+            changes.add(Map.of("item_id", item.id, "name", Objects.toString(item.item_name_snapshot_zh,
+                    Objects.toString(item.item_name_snapshot_en, String.valueOf(item.menu_item_id))),
+                "quantity", selection.quantity(), "half_discount_quantity_before", discounted,
+                "half_discount_quantity_after", item.half_discount_quantity,
+                "gross", gross, "half_discount_amount_before", before, "half_discount_amount_after", after,
+                "net", gross.subtract(after)));
+        }
+    }
+
     private void voidAddons(List<VoidAddon> selected, List<OrderItem> lines, List<OrderItemOption> choices,
                             List<Map<String, Object>> changes, List<OrderItemOption> modified) {
         var byId = new HashMap<Long, OrderItem>();
