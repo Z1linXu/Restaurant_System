@@ -1,67 +1,55 @@
 schema_version: 1
-updated_at: 2026-11-21
+updated_at: 2026-12-03
 
 repository:
   ref: origin/main
-  sha: 80e888fcdad74e98326fcbeaa5df14bc0d9baed6
+  sha: 51e6b31d9174cbf2094ec2edb908816d51fed004
   sha_semantics: FRESH_REFERENCE_NOT_ALLO_RUNTIME_OR_IMPLEMENTATION_BASE
-  working_branch: codex/allo-order-workflow-20261121
+  working_branch: codex/allo-promotions-20261203
 
 phase:
   current: PHASE_6
-  package: ALLO_ORDER_WORKFLOW_20261121
-  status: IMPLEMENTATION_AND_ISOLATED_ACCEPTANCE
+  package: ALLO_PROMOTIONS_20261203
+  status: DEPLOYED_APK_DOWNLOAD_VERIFIED_HARDWARE_ACCEPTANCE_PENDING
   next_phase_authorized: false
-  authorization: OWNER_20261121_NINE_ALLO_ORDER_WORKFLOW_REQUIREMENTS_TEST_AND_RELEASE_APK_DOWNLOAD
-  implementation_base_sha: 6bf2546e3fc76692973096622aa138e765832ce5
+  authorization: OWNER_20261203_SEVEN_FEATURES_ISOLATED_QA_REVIEW_ALLO_ONLY_PRODUCTION_RELEASE
+  implementation_base_sha: 64421d9fdfc5b26257edc0e83e1fade1cd6f38c5
   target: https://pos.allonouilles.com
   production_mutation_authorized: false
-  production_release_scope: OWNER_AUTHORIZED_AFTER_TEST_REVIEW_BACKUP_AND_EXACT_ARTIFACT_VERIFICATION
+  production_exact_batch_sha: 5aaaf981ef331aaa6ba6a4c29c393877f6a936dc
+  production_batch_review: AGENT6_REVIEW_AND_REREVIEW_PASS
   production_authorized_target_only: ALLO_43_166_242_250_STORE1_ORG1
   staging_mutation_authorized: false
-  protected_printing_core_mutation_authorized: true
-  protected_printing_scope: ALLO_HOT_KITCHEN_MATCH_GRAB_NEW_INTENTS_SEPARATE_ASSIGNMENT_PRESERVE_ORIGINALS
-  tracker: ../commercialization/merchants/allo-nouille/ORDER_WORKFLOW_20261121.md
+  protected_printing_core_mutation_authorized: false
+  tracker: ../commercialization/merchants/allo-nouille/PROMOTIONS_RELEASE_20261203.md
 
 allo_production:
   canonical_url: https://pos.allonouilles.com
   host: 43.166.242.250
   compose_project: allo-nouilles
-  observed_at: 2026-11-15T07:23:36.579155+00:00
-  application_sha: 8b4f5bc61ed182d200e1755f5397f5277152b38e
-  frontend_sha: 079b1759f8bfd7be9177c6b6b7b134d16e090167
-  android_asset_sha: 079b1759f8bfd7be9177c6b6b7b134d16e090167
-  operations_sha: 9d9954080501fc635210f04400e6e3b132792e97
-  latest_release_scope: V44_AUDITED_VOID_DISCOUNT_SALES_PRINT_MERGE_XS_TAKEOUT_REPAIR_SPICE_RETIRE_BACKEND_ORIGINAL_COPY_FIX
-  release_status: DEPLOYED_FINAL_BACKEND_PUBLIC_READONLY_SMOKE_PASS
-  activated_at_utc: 2026-11-15T07:06:43.021101+00:00
-  backend_followup_at_utc: 2026-11-15T07:22:15.490919+00:00
-  menu_revision: 98
-  flyway: V44_ALL_44_SUCCESS
+  observed_at: 2026-12-03T06:50:53.927768+00:00
+  activated_at_utc: 2026-12-03T06:50:43.272341+00:00
+  application_sha: 5aaaf981ef331aaa6ba6a4c29c393877f6a936dc
+  frontend_sha: 5aaaf981ef331aaa6ba6a4c29c393877f6a936dc
+  android_asset_sha: 5aaaf981ef331aaa6ba6a4c29c393877f6a936dc
+  latest_release_scope: V46_V48_ITEM_HALF_OFF_BOGO_TEN_OFF_FIXED_COMBOS_FIVE_D2_APK
+  release_status: DEPLOYED_EXACT_HTTPS_API_APK_AND_CURRENT_ASSIGNMENT_SMOKE_PASS
+  menu_revision: 146
+  flyway: V48_ALL_48_SUCCESS
   printing_mode: PAD_DIRECT
-  paired_devices: 2
-  takeout_repaired: 8
-  takeout_repair_dates: ORIGINAL_SUBMITTED_2026_11_13_FOUR_71_10_AND_2026_11_14_FOUR_180_38
-  takeout_collected_delta: '251.48'
-  repair_replay: ZERO_WRITES
-  spicy_groups_soft_disabled: 8
-  spicy_options_soft_disabled: 32
-  historical_snapshots_stock_jobs_and_static_configuration: FINGERPRINTS_UNCHANGED
-  synthetic_production_orders: 0
-  notes_acceptance: EXACT_SHA_LOCAL_API_BROWSER_AND_PUBLIC_DOMAIN_PASS
-  backend_tests: BASE_325_AND_FINAL_FOCUSED_63_PASS_OVERLAP_NOT_ADDITIVE
-  frontend_tests: 87_FILES_522_TESTS_AND_TYPESCRIPT_PASS
+  existing_hot_assignment: ID3_DISABLED_PRINTER6_GRAB_PRINTER4
+  recent_order_window_days: 30
+  backend_tests: 1455_PASS_117_SKIPPED
+  frontend_tests: 527_PASS_AND_TYPESCRIPT
   native_tests: 18_PASS
-  apk_version: 1_1_0_CODE5
-  apk_sha256: 1e213b39659dc654f3d8c846e7027db07dd0d243f4e7308c97b4c09671ce21d7
-  native_java_changed: false
-  pad_installation: PENDING_NO_ADB_DEVICE
-  physical_print: HARDWARE_NOT_TESTED
-  synthetic_qa: LOCAL_OWNED_BACKEND_FRONTEND_STOPPED_DATA_PRESERVED
-  old_shared_test: RETIRED_NOT_RESTARTED
-  backup_sha256: 66303cdba0fe65beb1b623944b99bbe5b6c360fa3a79898f97daea4823f702e0
+  apk_version: 1_3_0_CODE7_RELEASE
+  apk_sha256: 25076adb32f9a5808fa78cf565d7fae9e3886e8f823eedeb7327052c4ed8afd1
+  apk_download_page: https://pos.allonouilles.com/download/
+  emulator_cover_install: PASS_1_2_0_TO_1_3_0_APP_UID_AND_STORAGE
+  physical_print: OWNER_STORE_ACCEPTANCE_PENDING
+  backup_sha256: 7505009b1b0c15d8f2513cae3e372c38ae3dfdc093e859092b98f3dac51456f3
   recovery_tables_verified: 90
-  evidence: ../commercialization/merchants/allo-nouille/SALES_PRINTING_20261115.md
+  evidence: ../commercialization/merchants/allo-nouille/PROMOTIONS_RELEASE_20261203.md
 
 test:
   canonical_url: https://test.lanzhounoodlesmtl.com
@@ -466,7 +454,7 @@ allo_android:
 
 gate:
   type: TECHNICAL
-  next_action: COMPLETE_ISOLATED_ACCEPTANCE_AND_REVIEW_EXACT_ALLO_WORKFLOW_RELEASE
+  next_action: OWNER_PAD_INSTALL_AND_ONSITE_TICKET_ACCEPTANCE
 
 authorization:
   dining_table_soft_delete: OWNER_20261024_ALL_STORE_IS_ACTIVE_SOFT_DELETE_ACTIVE_ORDER_GUARD_CACHE_AND_NEW_ORDER_BLOCK_IMPLEMENT_TEST_REVIEW_MERGE_STAGING_DIRECT_PRODUCTION_PRESERVE_HISTORY_AB_SPLIT_LABELS_PRINTING_AND_UBER_NO_REAL_TEST_ORDERS
@@ -495,7 +483,7 @@ authorization:
   staging: OWNER_AUTHORIZED_ENDPOINT_POLICY_TEST_REVIEW_MERGE_STAGING_CONFIG_AND_CONFIRMED_STORE18_BINDINGS_NO_PHYSICAL_PRINT
   staging_https_phase_1: OWNER_AUTHORIZED_INGRESS_TLS_FORWARDING_AGENT6_PR_MERGE_COMPLETE
   production: NONE
-  allo_production: COMPLETED_OWNER_20261115_SALES_PRINTING_BACKEND_8B4F_FRONTEND_APK_079B_NO_STANDING_MUTATION_AUTHORITY
+  allo_production: COMPLETED_OWNER_20261203_ALLO_PROMOTIONS_V48_AND_APK_NO_STANDING_MUTATION_AUTHORITY
 
 stop:
-  marker: ALLO_ORDER_WORKFLOW_ACCEPTANCE_BEFORE_RELEASE
+  marker: ALLO_PROMOTIONS_DEPLOYED_APK_VERIFIED
