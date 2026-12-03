@@ -25,6 +25,7 @@ export interface FinancialOption {
   voided_quantity: number
   standalone_voided_quantity: number
   is_addon: boolean
+  charge_amount?: number
 }
 
 export interface FinancialItem extends FinancialName {
@@ -38,6 +39,19 @@ export interface FinancialItem extends FinancialName {
   notes: string | null
   line_amount: number
   effective_line_amount: number
+  half_discount_quantity?: number
+  half_discount_amount?: number
+  net_line_amount?: number
+  bogo?: boolean
+  fixed_combo?: {
+    group_id: string
+    group_code: string
+    name: string
+    name_zh: string | null
+    name_fr: string | null
+    price: number
+    position: number
+  } | null
   options: FinancialOption[]
 }
 
@@ -67,6 +81,8 @@ export interface FinancialDetail {
     discount_coupon_id: number | null
   }
   amounts: Amounts
+  item_discount_amount?: number
+  order_discount_amount?: number
   items: FinancialItem[]
   editable: boolean
   business_date: string
@@ -90,7 +106,15 @@ export interface Adjustment {
 export interface AdjustmentPreview {
   before: Amounts
   after: Amounts
-  items: { name: string; quantity: number; option_id?: number }[]
+  items: {
+    name: string
+    quantity: number
+    option_id?: number
+    gross?: number
+    half_discount_amount_before?: number
+    half_discount_amount_after?: number
+    net?: number
+  }[]
   discount_name: string
 }
 
@@ -155,6 +179,8 @@ const actionLabels: Record<string, string> = {
   VOID_ITEMS: '作废菜品或加料',
   DISCOUNT: '应用折扣',
   REMOVE_DISCOUNT: '取消折扣',
+  ITEM_HALF_OFF: '单品五折',
+  REMOVE_ITEM_HALF_OFF: '移除单品五折',
   APPLY_COUPON: '应用 Coupon',
   REMOVE_COUPON: '移除 Coupon',
   TAKEOUT_REPAIR: '外带完成修复',

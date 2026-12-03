@@ -11,7 +11,9 @@ import {
   type IdempotentOrderSubmitPayload,
 } from '../services/orderService'
 import type {
+  BackendFixedComboSnapshot,
   BackendOrderItemOptionResponse,
+  FixedComboComponent,
   BackendOrderItemResponse,
   BackendOrderResponse,
   ItemCustomizationDraft,
@@ -59,11 +61,12 @@ import {
 import { readMenuSnapshot } from '../offline/menuCache'
 import { mapCatalog } from './useMenuCatalog'
 import { resolveComboGroupOptionId } from '../utils/comboSelection'
-import { buildOptionSnapshots, calculateDraftLineSubtotal, calculateSnapshotLineSubtotal } from '../utils/orderPricing'
+import { buildOptionSnapshots, calculateDraftLineSubtotal, calculateSnapshotLineSubtotal, isAddOnOption } from '../utils/orderPricing'
 import { activeTemplateGroups, templateSelectionError } from '../utils/templateCustomization'
 
-function optionTag(option: BackendOrderItemOptionResponse): LocalizedText {
-  const quantity = option.effective_total_quantity ?? option.quantity ?? 1
+function optionTag(option: BackendOrderItemOptionResponse, bogo = false): LocalizedText {
+  const extraServing = bogo && isAddOnOption(option.option_type_snapshot, option.option_group_snapshot) && Number(option.price_delta) > 0
+  const quantity = option.effective_total_quantity ?? (option.quantity ?? 1) * (extraServing ? 2 : 1)
   if (quantity > 1 || option.effective_total_quantity != null) {
     return {
       en: `${option.option_name_snapshot_en} x${quantity}`,
@@ -82,6 +85,7 @@ function optionTag(option: BackendOrderItemOptionResponse): LocalizedText {
 function buildItemSelection(item: BackendOrderItemResponse, menuItem: MenuItem | undefined): ItemCustomizationDraft {
   const draft: ItemCustomizationDraft = {
     itemId: String(item.id),
+    ...(item.bogo ? { bogo: true } : {}),
     sizeId: undefined,
     soupBaseId: undefined,
     noodleTypeId: undefined,
@@ -217,12 +221,46 @@ function mapOrderItem(item: BackendOrderItemResponse, catalogItems: MenuItem[], 
       ...(option.option_name_snapshot_fr ? { nameFr: option.option_name_snapshot_fr } : {}),
       priceDelta: Number(option.price_delta),
       quantity: option.quantity,
+      ...(option.effective_total_quantity != null ? { effectiveTotalQuantity: option.effective_total_quantity } : {}),
     })),
     selection: buildItemSelection(item, menuItem),
-    summaryTags: item.options.map(optionTag),
+    summaryTags: item.options.map((option) => optionTag(option, item.bogo)),
     notes: item.notes ?? '',
     locked,
   }
+}
+
+export function mapServerOrderItems(order: Pick<BackendOrderResponse, 'items' | 'status'>, catalogItems: MenuItem[]): OrderLineItem[] {
+  const result: OrderLineItem[] = []
+  const groups = new Map<string, OrderLineItem>()
+  for (const item of order.items) {
+    const line = mapOrderItem(item, catalogItems, order.status !== 'draft')
+    const combo = item.fixed_combo
+    if (!combo) {
+      result.push(line)
+      continue
+    }
+    // Server component amounts contain their allocated share of the package.
+    // The editor adds the package price to its configured extras only.
+    const component = {
+      groupCode: combo.group_code,
+      line: { ...line, lineSubtotal: Number((line.lineSubtotal - line.unitPrice * line.quantity).toFixed(2)) },
+    }
+    const existing = groups.get(combo.group_id)
+    if (existing?.fixedCombo) {
+      existing.lineSubtotal = Number((existing.lineSubtotal + line.lineSubtotal).toFixed(2))
+      existing.fixedCombo.components.push(component)
+      continue
+    }
+    const parent = buildFixedComboLine(combo, [component], {
+      id: `fixed-combo:${combo.group_id}`,
+      lineSubtotal: line.lineSubtotal,
+      locked: order.status !== 'draft',
+    })
+    groups.set(combo.group_id, parent)
+    result.push(parent)
+  }
+  return result
 }
 
 function mapOrderToSession(order: BackendOrderResponse, slotLabel: string, tableLabel: string, catalogItems: MenuItem[]): OrderSession {
@@ -238,17 +276,20 @@ function mapOrderToSession(order: BackendOrderResponse, slotLabel: string, table
           : 'submitted',
     isModifiedAfterSubmit: Boolean(order.is_modified_after_submit),
     orderNotes: order.order_notes == null ? undefined : order.order_notes,
-    items: order.items.map((item) => mapOrderItem(item, catalogItems, order.status !== 'draft')),
+    items: mapServerOrderItems(order, catalogItems),
   }
 }
 
-export function buildLocalLineItem(menuItem: MenuItem, draft: ItemCustomizationDraft): OrderLineItem {
+export function buildLocalLineItem(menuItem: MenuItem, draft: ItemCustomizationDraft, comboComponent = false): OrderLineItem {
   const selectionError = templateSelectionError(menuItem, draft)
   if (selectionError) throw new Error(selectionError)
   const summaryTags: LocalizedText[] = []
   for (const group of activeTemplateGroups(menuItem)) for (const option of group.options) {
     const quantity = draft.groupSelections?.[group.group_instance_code]?.[String(option.id)] ?? 0
-    if (quantity > 0) summaryTags.push({ en: `${option.name_en}${quantity > 1 ? ` x${quantity}` : ''}`, zh: `${option.name_zh}${quantity > 1 ? ` x${quantity}` : ''}`, ...(option.name_fr ? { fr: `${option.name_fr}${quantity > 1 ? ` x${quantity}` : ''}` } : {}) })
+    if (quantity <= 0) continue
+    const billed = draft.bogo && isAddOnOption(option.option_type, option.option_group) && Number(option.price_delta) > 0 ? quantity * 2 : quantity
+    const suffix = billed > 1 ? ` x${billed}` : ''
+    summaryTags.push({ en: option.name_en + suffix, zh: option.name_zh + suffix, ...(option.name_fr ? { fr: option.name_fr + suffix } : {}) })
   }
 
   const pushOptionTag = (optionId: string | undefined) => {
@@ -298,10 +339,9 @@ export function buildLocalLineItem(menuItem: MenuItem, draft: ItemCustomizationD
     if (!option) {
       return
     }
-    summaryTags.push({
-      en: quantity > 1 ? `${option.labelEn} x${quantity}` : option.labelEn,
-      zh: quantity > 1 ? `${option.labelZh} x${quantity}` : option.labelZh,
-    })
+    const billed = draft.bogo && (option.priceDelta ?? 0) > 0 ? quantity * 2 : quantity
+    const suffix = billed > 1 ? ` x${billed}` : ''
+    summaryTags.push({ en: option.labelEn + suffix, zh: option.labelZh + suffix, ...(option.labelFr ? { fr: option.labelFr + suffix } : {}) })
   })
   draft.removeIds.forEach((optionId) => pushOptionTag(optionId))
 
@@ -313,7 +353,7 @@ export function buildLocalLineItem(menuItem: MenuItem, draft: ItemCustomizationD
     ...(menuItem.nameFr ? { nameFr: menuItem.nameFr } : {}),
     quantity: draft.quantity,
     unitPrice: menuItem.price,
-    lineSubtotal: calculateDraftLineSubtotal(menuItem, draft),
+    lineSubtotal: calculateDraftLineSubtotal(menuItem, draft, comboComponent),
     categoryCodeSnapshot: menuItem.categoryCode ?? null,
     stationIdSnapshot: menuItem.stationId ?? null,
     skuSnapshot: menuItem.sku ?? null,
@@ -323,6 +363,39 @@ export function buildLocalLineItem(menuItem: MenuItem, draft: ItemCustomizationD
     summaryTags,
     notes: draft.notes,
     locked: false,
+  }
+}
+
+export function buildFixedComboLine(
+  combo: Pick<BackendFixedComboSnapshot, 'id' | 'name' | 'name_zh' | 'name_fr' | 'price' | 'revision'>,
+  components: FixedComboComponent[],
+  confirmed?: { id: string; lineSubtotal: number; locked: boolean },
+): OrderLineItem {
+  return {
+    id: confirmed?.id ?? createIdempotencyKey('temp-fixed-combo'),
+    menuItemId: `fixed-combo:${combo.id}`,
+    nameEn: combo.name,
+    nameZh: combo.name_zh ?? combo.name,
+    nameFr: combo.name_fr,
+    quantity: 1,
+    unitPrice: Number(combo.price),
+    lineSubtotal: confirmed?.lineSubtotal ?? (Math.round(Number(combo.price) * 100) + components.reduce(
+      (sum, item) => sum + Math.round(item.line.lineSubtotal * 100), 0,
+    )) / 100,
+    optionSnapshots: [],
+    selection: {
+      comboEnabled: false,
+      comboSelections: {},
+      comboSideRemoveIds: [],
+      addOnQuantities: {},
+      removeIds: [],
+      quantity: 1,
+      notes: '',
+    },
+    summaryTags: [],
+    notes: '',
+    locked: confirmed?.locked ?? false,
+    fixedCombo: { id: combo.id, revision: combo.revision, components },
   }
 }
 
@@ -374,7 +447,7 @@ async function buildRecoverySubmitPayload(
 
 function resizeSnapshotLineSubtotal(item: OrderLineItem, nextQuantity: number) {
   if (item.optionSnapshots) {
-    return calculateSnapshotLineSubtotal(item.unitPrice, nextQuantity, item.optionSnapshots)
+    return calculateSnapshotLineSubtotal(item.unitPrice, nextQuantity, item.optionSnapshots, item.selection.bogo)
   }
   const currentQuantity = Math.max(1, item.quantity)
   return Number(((item.lineSubtotal / currentQuantity) * nextQuantity).toFixed(2))
@@ -449,9 +522,7 @@ export function useDraftOrder(
   const currentDraftKeyRef = useRef<string | null>(null)
   currentDraftKeyRef.current = localScope ? localDraftKey(localScope, contextKey) : null
 
-  const mapServerItems = useCallback((nextOrder: BackendOrderResponse) => nextOrder.items.map(
-    (item) => mapOrderItem(item, catalogItems, nextOrder.status !== 'draft'),
-  ), [catalogItems])
+  const mapServerItems = useCallback((nextOrder: BackendOrderResponse) => mapServerOrderItems(nextOrder, catalogItems), [catalogItems])
 
   const confirmPendingUpdate = useCallback(async (draft: UpdateLocalDraftRecord) => {
     const payload = draft.updatePayload
@@ -465,13 +536,13 @@ export function useDraftOrder(
       try {
         const result = await submitOrderUpdate(draft.serverOrderId!, payload.idempotency_key,
           draft.items.filter((item) => item.id.startsWith('temp-')), catalogItems,
-          payload.order_notes === undefined ? undefined : { orderNotes: payload.order_notes, expectedRevision: payload.expected_revision! }, payload)
+          payload.order_notes === undefined ? undefined : { orderNotes: payload.order_notes, expectedRevision: payload.expected_revision! }, payload, draft.storeId)
         refreshed = result.order
         batchId = result.update_batch_id
       } catch (updateError) {
         // A confirmed rejection permits editing again. A transport/5xx/auth failure
         // cannot prove whether the original transaction committed: keep its exact intent.
-        if (updateError instanceof ApiRequestError && (updateError.status === 400 || updateError.status === 422 || updateError.code === 'ORDER_REVISION_STALE')) {
+        if (updateError instanceof ApiRequestError && (updateError.status === 400 || updateError.status === 422 || updateError.code === 'ORDER_REVISION_STALE' || updateError.code === 'FIXED_COMBO_CHANGED')) {
           const stale = updateError.code === 'ORDER_REVISION_STALE'
           const rejected = { ...draft, updatePayload: undefined, updateIdempotencyKey: undefined, updateRequiresReview: stale }
           if (isCurrent()) localDraftRef.current = rejected
@@ -939,6 +1010,12 @@ export function useDraftOrder(
       if (isDraftOrder) return syncStagedItems((items) => [...items, buildLocalLineItem(menuItem, draft)])
       return syncStagedItems((items) => [...items, buildLocalLineItem(menuItem, draft)])
     },
+    saveFixedComboLine: async (line: OrderLineItem, editingItemId?: string) => {
+      requireLocalDraftEditable()
+      return syncStagedItems((items) => editingItemId == null
+        ? [...items, line]
+        : items.map((item) => item.id === editingItemId && !item.locked ? { ...line, id: item.id } : item))
+    },
     updateItem: async (itemId: string | number, draft: ItemCustomizationDraft) => {
       requireLocalDraftEditable()
       return syncStagedItems((items) => items.map((item) => {
@@ -964,7 +1041,7 @@ export function useDraftOrder(
     incrementItem: async (itemId: string | number, currentQuantity: number) => {
       requireLocalDraftEditable()
       return syncStagedItems((items) => items.map((item) => {
-        if (item.id !== String(itemId) || item.locked) return item
+        if (item.id !== String(itemId) || item.locked || item.fixedCombo) return item
         const nextSelection = { ...item.selection, quantity: currentQuantity + 1 }
         return {
           ...item,

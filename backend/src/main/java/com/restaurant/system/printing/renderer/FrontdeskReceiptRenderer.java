@@ -1,5 +1,7 @@
 package com.restaurant.system.printing.renderer;
 
+import com.restaurant.system.allo.AlloMoney;
+import com.restaurant.system.allo.AlloPromotions;
 import com.restaurant.system.common.pricing.TaxCalculator;
 import com.restaurant.system.order.entity.Order;
 import com.restaurant.system.order.entity.OrderItem;
@@ -109,8 +111,32 @@ public class FrontdeskReceiptRenderer implements ReceiptRenderer {
             .filter(item -> shouldDisplayItem(item, optionsByItemId.getOrDefault(item.id, List.of())))
             .toList();
 
+        Map<String, List<OrderItem>> packages = items.stream()
+            .filter(item -> item.fixedCombo != null)
+            .collect(Collectors.groupingBy(item -> item.fixedCombo.group_id()));
+        Set<String> displayedPackages = new HashSet<>();
         for (OrderItem item : items) {
             List<OrderItemOption> options = optionsByItemId.getOrDefault(item.id, List.of());
+            if (request.allo_current && item.fixedCombo != null) {
+                if (displayedPackages.add(item.fixedCombo.group_id())) {
+                    List<OrderItem> members = packages.get(item.fixedCombo.group_id());
+                    BigDecimal base = members.stream().map(member -> safeMoney(member.unit_price))
+                        .reduce(BigDecimal.ZERO, BigDecimal::add);
+                    appendSizedLine(builder, item.fixedCombo.displayName(presentation == null ? null : presentation.language)
+                        + " " + formatMoney(base));
+                    for (OrderItem member : members) {
+                        appendPromotionItem(builder, member, optionsByItemId.getOrDefault(member.id, List.of()),
+                            presentation, true);
+                    }
+                    builder.append("\n");
+                }
+                continue;
+            }
+            if (request.allo_current && (Boolean.TRUE.equals(item.bogo) || item.half_discount_amount != null)) {
+                appendPromotionItem(builder, item, options, presentation, false);
+                builder.append("\n");
+                continue;
+            }
             int displayCount = Math.max(1, item.quantity == null ? 1 : item.quantity);
             for (int copy = 0; copy < (request.allo_current ? 1 : displayCount); copy += 1) {
                 if (presentation != null) {
@@ -180,6 +206,47 @@ public class FrontdeskReceiptRenderer implements ReceiptRenderer {
         }
         builder.append("\n");
         return builder.toString();
+    }
+
+    private void appendPromotionItem(StringBuilder builder, OrderItem item, List<OrderItemOption> options,
+            ReceiptPresentation presentation, boolean partOfCombo) {
+        String name = presentation == null ? firstPresent(item.item_name_snapshot_zh, item.item_name_snapshot_en)
+            : presentation.itemName(item);
+        boolean bogo = Boolean.TRUE.equals(item.bogo);
+        String line = item.quantity + " x " + name;
+        if (!partOfCombo && bogo) {
+            line += " " + formatMoney(safeMoney(item.unit_price).multiply(BigDecimal.valueOf(item.quantity)));
+        }
+        appendSizedLine(builder, line);
+        if (bogo) {
+            String free = presentation == null ? "free" : switch (presentation.language) {
+                case "zh-CN" -> "赠送";
+                case "fr-CA" -> "offert";
+                default -> "free";
+            };
+            appendSizedLine(builder, "BOGO " + item.quantity + " x " + free + " " + formatMoney(BigDecimal.ZERO));
+        }
+        for (OrderItemOption option : options) {
+            if (option.quantity != null && option.quantity <= 0) continue;
+            int count = AlloMoney.printedOptionQuantity(option, AlloPromotions.preparationQuantity(item));
+            String optionName = presentation == null
+                ? firstPresent(option.option_name_snapshot_zh, option.option_name_snapshot_en) : presentation.optionName(option);
+            BigDecimal price = AlloPromotions.chargedOptionPrice(item, option);
+            int paid = AlloMoney.printedOptionQuantity(option,
+                Math.multiplyExact(item.quantity, AlloPromotions.optionChargeMultiplier(item, option)));
+            appendSizedLine(builder, optionName + " x" + count
+                + (price.signum() != 0 ? " " + formatMoney(price.multiply(BigDecimal.valueOf(paid))) : ""));
+        }
+        if (item.notes != null && !item.notes.isBlank()) {
+            appendSizedLine(builder, (presentation == null ? "Notes" : presentation.label("notes")) + ": " + item.notes);
+        }
+        if (item.half_discount_amount != null && item.half_discount_amount.signum() > 0) {
+            appendSizedLine(builder, formatMoney(item.line_amount) + " - 50% OFF (x" + item.half_discount_quantity
+                + ") " + formatMoney(item.half_discount_amount) + " = "
+                + formatMoney(item.line_amount.subtract(item.half_discount_amount)));
+        } else if (!partOfCombo) {
+            appendSizedLine(builder, formatMoney(item.line_amount));
+        }
     }
 
     private String presentedDineInHeader(Order order, boolean update, ReceiptPresentation presentation) {

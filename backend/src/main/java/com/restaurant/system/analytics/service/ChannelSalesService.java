@@ -48,7 +48,7 @@ public class ChannelSalesService {
             List<OrderItem> posItems = pos.isEmpty() ? List.of() : items.findAllByOrderIds(pos.stream().map(order -> order.id).toList());
             if (!posItems.isEmpty() && alloPolicy != null && alloPolicy.allowsPadDirect(storeId)) {
                 var choices = options.findAllByOrderItemIds(posItems.stream().map(i -> i.id).toList());
-                posItems = AlloMoney.effectiveItems(posItems, choices);
+                posItems = AlloMoney.effectiveSalesItems(posItems, choices);
             }
             Map<Long, List<OrderItem>> byOrder = posItems.stream().filter(SalesReporting::eligibleItem).collect(Collectors.groupingBy(item -> item.order_id));
             for (Order order : pos) {

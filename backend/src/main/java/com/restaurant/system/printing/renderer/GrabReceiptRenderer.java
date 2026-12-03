@@ -173,7 +173,7 @@ public class GrabReceiptRenderer implements ReceiptRenderer {
         if (item == null) throw new BusinessException("RECEIPT_ORDER_ITEM_SNAPSHOT_REQUIRED");
         int quantity = task.quantity == null ? 1 : task.quantity;
         List<String> lines = new ArrayList<>();
-        lines.add(presentation.itemName(item) + " x" + quantity);
+        lines.add(presentation.itemName(item) + " x" + quantity + (Boolean.TRUE.equals(item.bogo) ? " (BOGO)" : ""));
         for (OrderItemOption option : options) {
             if (option.quantity != null && option.quantity <= 0) continue;
             lines.add(presentation.optionName(option) + " x"

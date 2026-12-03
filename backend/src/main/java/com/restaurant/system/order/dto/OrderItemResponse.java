@@ -15,6 +15,10 @@ public class OrderItemResponse {
     public String item_name_snapshot_en;
     public String item_name_snapshot_fr;
     public Integer quantity;
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    public Boolean bogo;
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    public com.restaurant.system.allo.combo.FixedComboSnapshot fixed_combo;
     public BigDecimal unit_price;
     public BigDecimal line_amount;
     public Integer combo_group_no;

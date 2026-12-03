@@ -56,6 +56,8 @@ function comboDraftWithSelection(draft: ItemCustomizationDraft, group: ComboChoi
 
 interface ItemCustomizationModalProps {
   allowRiceNotes?: boolean
+  allowBogo?: boolean
+  comboComponent?: boolean
   item: MenuItem
   draft: ItemCustomizationDraft
   mode: 'add' | 'edit'
@@ -192,6 +194,8 @@ export function ItemCustomizationModal({
   onChange,
   onSubmit,
   allowRiceNotes = false,
+  allowBogo = false,
+  comboComponent = false,
   submitDisabled = false,
   submitDisabledReason,
 }: ItemCustomizationModalProps) {
@@ -222,6 +226,16 @@ export function ItemCustomizationModal({
     ? activeTemplateGroups
     : [...activeTemplateGroups.filter((group) => !isModifierGroup(group)), ...activeTemplateGroups.filter(isModifierGroup)]
   const modifierGroupCount = activeTemplateGroups.filter(isModifierGroup).length
+  const addonGroup = displayedTemplateGroups.find((group) => group.kind === 'ADD_ON')
+  const bogoRow = (allowBogo || draft.bogo) ? (
+    <CheckboxRow
+      checked={Boolean(draft.bogo)}
+      label={`${t('promotion.bogo')} · $0.00`}
+      sublabel=""
+      compact={compact}
+      onClick={() => onChange({ ...draft, bogo: !draft.bogo })}
+    />
+  ) : null
   const comboSection = comboConfig ? (
     <section className={`bg-[rgba(26,28,25,0.03)] ${compact ? 'space-y-3 rounded-[20px] p-4' : 'space-y-4 rounded-[28px] p-6'}`}>
       {(() => {
@@ -355,7 +369,7 @@ export function ItemCustomizationModal({
         }
       }}
     >
-      <Card className={`relative flex w-full flex-col overflow-hidden p-0 ${compact ? 'max-h-[94vh] max-w-[960px] rounded-[24px]' : 'max-h-[92vh] max-w-[1120px] rounded-[36px]'}`}>
+      <Card role="dialog" aria-modal="true" aria-label={businessName({ en: item.nameEn, zh: item.nameZh, fr: item.nameFr })} className={`relative flex w-full flex-col overflow-hidden p-0 ${compact ? 'max-h-[94vh] max-w-[960px] rounded-[24px]' : 'max-h-[92vh] max-w-[1120px] rounded-[36px]'}`}>
         <button
           type="button"
           aria-label={t('common.close')}
@@ -376,7 +390,7 @@ export function ItemCustomizationModal({
                 {missingTranslation ? <p className="mt-1 text-xs text-[var(--muted)]">{t('common.translationFallback')}</p> : null}
               </div>
               <div className={`${compact ? 'text-[1.8rem]' : 'text-[2.2rem]'} font-extrabold tracking-[-0.04em] text-[var(--primary)]`}>
-                ${item.price.toFixed(2)}
+                {comboComponent ? t('mealCombo.included') : `$${item.price.toFixed(2)}`}
               </div>
             </div>
           </div>
@@ -390,6 +404,7 @@ export function ItemCustomizationModal({
                 const modifier = isModifierGroup(group)
                 const heading = templateLabels({ name: group.name, translations: group.name_translations })
                 const options = group.options.filter((option) => option.is_active && option.id != null).sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0))
+                const selectedCount = Object.values(draft.groupSelections?.[group.group_instance_code] ?? {}).filter((count) => count > 0).length
                 const choiceColumns = options.length <= 2 ? 'md:grid-cols-2' : options.length === 3 ? 'md:grid-cols-3' : options.length === 4 ? 'md:grid-cols-4' : 'md:grid-cols-5'
                 return <section key={group.group_instance_code}
                   className={`${!modifier || modifierGroupCount === 1 ? 'md:col-span-2' : ''} ${modifier ? `bg-[rgba(26,28,25,0.03)] ${compact ? 'space-y-2 rounded-[20px] p-4' : 'space-y-3 rounded-[24px] p-5'}` : compact ? 'space-y-3' : 'space-y-4'}`}
@@ -397,14 +412,14 @@ export function ItemCustomizationModal({
                   <h3 className={`${compact ? 'text-[1.1rem]' : 'text-[1.45rem]'} font-bold tracking-[-0.03em]`}>
                     {heading.label}{heading.sublabel ? ` / ${heading.sublabel}` : ''} {group.required ? <span className="ml-2 text-sm text-[var(--primary)]">{t('common.required')}</span> : null}
                   </h3>
-                  {group.min_select != null && group.min_select === group.max_select ? <p className="text-sm text-[var(--muted)]">{t('options.exactly', { count: group.min_select })}</p> : <>
+                  {group.min_select != null && group.min_select === group.max_select ? <p className="text-sm text-[var(--muted)]">{t('options.exactly', { count: group.min_select })}{comboComponent ? ` · ${selectedCount}/${group.min_select}` : ''}</p> : <>
                     {group.min_select != null && group.min_select > 0 ? <p className="text-sm text-[var(--muted)]">{t('options.atLeast', { count: group.min_select })}</p> : null}
                     {group.max_select != null ? <p className="text-sm text-[var(--muted)]">{t('options.atMost', { count: group.max_select })}</p> : null}
                   </>}
                   <div className={`grid ${group.selection_mode === 'SINGLE' ? `grid-cols-2 ${choiceColumns}` : !modifier || modifierGroupCount === 1 ? 'md:grid-cols-2' : 'grid-cols-1'} ${compact ? 'gap-2.5' : 'gap-3'}`}>
+                    {group === addonGroup ? bogoRow : null}
                     {options.map((option) => {
                       const quantity = draft.groupSelections?.[group.group_instance_code]?.[String(option.id)] ?? 0
-                      const selectedCount = Object.values(draft.groupSelections?.[group.group_instance_code] ?? {}).filter((count) => count > 0).length
                       const atLimit = quantity === 0 && group.max_select != null && selectedCount >= group.max_select
                       const select = (next: number) => onChange(selectTemplateOption(draft, group, option.id!, next, item.optionGroups ?? []))
                       const labels = templateLabels({ en: option.name_en, zh: option.name_zh, fr: option.name_fr })
@@ -413,7 +428,7 @@ export function ItemCustomizationModal({
                       return <CheckboxRow key={option.id} compact={compact} disabled={atLimit} checked={quantity > 0} label={`${labels.label}${formatPriceDelta(option.price_delta)}`} sublabel={labels.sublabel} onClick={() => select(quantity > 0 ? 0 : 1)} />
                     })}
                   </div>
-                  {!group.options.some((option) => option.is_active) ? <p className="text-sm text-[var(--muted)]">{t('options.noAvailable')}</p> : null}
+                  {(!bogoRow || group !== addonGroup) && !group.options.some((option) => option.is_active) ? <p className="text-sm text-[var(--muted)]">{t('options.noAvailable')}</p> : null}
                 </section>
               })}
             </div> : null}
@@ -514,11 +529,18 @@ export function ItemCustomizationModal({
 
             {!templateMode && !showComboFirst ? comboSection : null}
 
+            {!addonGroup && !customization?.addOns?.length && bogoRow ? (
+              <section className="space-y-2 rounded-[20px] bg-[rgba(26,28,25,0.03)] p-4">
+                <h3 className="text-lg font-bold">{t('options.addon')}</h3>
+                {bogoRow}
+              </section>
+            ) : null}
             {(customization?.addOns?.length || customization?.removeOptions?.length) ? (
               <section className={`grid md:grid-cols-2 ${compact ? 'gap-4' : 'gap-6'}`}>
                 {customization.addOns?.length ? (
                   <div className={`bg-[rgba(26,28,25,0.03)] ${compact ? 'space-y-2 rounded-[20px] p-4' : 'space-y-3 rounded-[24px] p-5'}`}>
                     <h3 className={`${compact ? 'text-[1.05rem]' : 'text-[1.35rem]'} font-bold tracking-[-0.03em]`}>{t('options.addon')}</h3>
+                    {!addonGroup ? bogoRow : null}
                     {toggleAddOns.map((option) => {
                       const checked = (draft.addOnQuantities[option.id] ?? 0) > 0
                       return (
@@ -604,7 +626,7 @@ export function ItemCustomizationModal({
         <div className={`border-t border-[rgba(26,28,25,0.05)] ${compact ? 'px-5 py-4' : 'px-8 py-6'}`}>
           <div className={`flex flex-col ${compact ? 'gap-3 xl:flex-row xl:items-center xl:justify-between' : 'gap-4 xl:flex-row xl:items-center xl:justify-between'}`}>
             <div className={`flex items-center ${compact ? 'gap-5' : 'gap-8'}`}>
-              <div>
+              {!comboComponent ? <div>
                 <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--muted)]">{t('common.quantity')}</p>
                 <div className={`mt-2 inline-flex items-center bg-[var(--surface-container-low)] p-1 ${compact ? 'rounded-[16px]' : 'rounded-[20px]'}`}>
                   <button
@@ -623,13 +645,14 @@ export function ItemCustomizationModal({
                     +
                   </button>
                 </div>
-              </div>
+              </div> : null}
 
               <div>
-                <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--muted)]">{t('order.subtotal')}</p>
+                <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--muted)]">{t(comboComponent ? 'mealCombo.addons' : 'order.subtotal')}</p>
                 <div className={`mt-2 font-extrabold tracking-[-0.05em] text-[var(--on-surface)] ${compact ? 'text-[2rem]' : 'text-[2.8rem]'}`}>
                   ${subtotal.toFixed(2)}
                 </div>
+                {draft.bogo ? <p className="text-xs font-semibold text-[var(--primary)]">{t('promotion.bogoServings', { count: draft.quantity })}</p> : null}
               </div>
             </div>
 

@@ -120,21 +120,41 @@ export function buildOptionSnapshots(menuItem: MenuItem, draft: ItemCustomizatio
   })
 }
 
+export function isAddOnOption(type: string | null | undefined, group?: string | null) {
+  return type?.trim().toLowerCase() === 'addon' || group === 'ADD_ON'
+}
+
 // Catalog prices have two decimal places; sum integer cents before multiplying quantity.
 export function calculateSnapshotLineSubtotal(
   basePrice: number,
   quantity: number,
-  options: Pick<OrderLineOptionSnapshot, 'priceDelta' | 'quantity'>[],
+  options: (Pick<OrderLineOptionSnapshot, 'priceDelta' | 'quantity'> & { optionType?: string | null; optionGroup?: string | null })[],
+  bogo = false,
 ) {
-  const unitCents = Math.round(basePrice * 100)
-    + options.reduce((sum, option) => sum + Math.round(option.priceDelta * 100) * option.quantity, 0)
+  const unitCents = Math.round(basePrice * 100) + options.reduce((sum, option) => {
+    const servings = bogo && isAddOnOption(option.optionType, option.optionGroup) && option.priceDelta > 0 ? 2 : 1
+    return sum + Math.round(option.priceDelta * 100) * option.quantity * servings
+  }, 0)
   return unitCents * quantity / 100
 }
 
-export function calculateDraftLineSubtotal(menuItem: MenuItem | undefined, draft: ItemCustomizationDraft) {
+export function calculateComboComponentSubtotal(
+  options: Pick<OrderLineOptionSnapshot, 'optionType' | 'optionGroup' | 'priceDelta' | 'quantity'>[],
+  bogo = false,
+) {
+  return calculateSnapshotLineSubtotal(0, 1, options.filter(
+    (option) => isAddOnOption(option.optionType, option.optionGroup),
+  ), bogo)
+}
+
+export function calculateDraftLineSubtotal(menuItem: MenuItem | undefined, draft: ItemCustomizationDraft, comboComponent = false) {
   if (!menuItem) return 0
-  return calculateSnapshotLineSubtotal(menuItem.price, draft.quantity, mapOptions(draft, menuItem).map((option) => ({
+  const options = mapOptions(draft, menuItem).map((option) => ({
+    optionType: option.option_type_snapshot ?? null,
+    optionGroup: option.option_group_snapshot ?? null,
     priceDelta: option.option_price_snapshot ?? 0,
     quantity: option.quantity,
-  })))
+  }))
+  if (comboComponent) return calculateComboComponentSubtotal(options, draft.bogo)
+  return calculateSnapshotLineSubtotal(menuItem.price, draft.quantity, options, draft.bogo)
 }

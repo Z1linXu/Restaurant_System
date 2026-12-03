@@ -27,7 +27,7 @@ describe('template selection reuses option snapshots and ordinary pricing', () =
     const line = buildLocalLineItem(menuItem, draft)
     expect(line.optionSnapshots?.map((option) => [option.optionId, option.priceDelta, option.quantity])).toEqual([['11', 0.35, 2], ['12', 1.2, 1]])
     const changedCatalog = { ...menuItem, optionGroups: [group({ options: group().options.map((option) => ({ ...option, price_delta: 99 })) })] }
-    expect(mapFrozenOrderItem(line, [changedCatalog]).options.map((option) => option.option_price_snapshot)).toEqual([0.35, 1.2])
+    expect(mapFrozenOrderItem(line, [changedCatalog]).options?.map((option) => option.option_price_snapshot)).toEqual([0.35, 1.2])
     expect(mapFrozenOrderItem(line, [changedCatalog]).unit_price_snapshot).toBe(10)
   })
 

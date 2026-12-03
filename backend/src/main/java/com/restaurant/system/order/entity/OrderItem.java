@@ -23,8 +23,18 @@ public class OrderItem {
     @Column(name = "external_kitchen_snapshot_json", columnDefinition = "text")
     public com.restaurant.system.order.dto.ExternalKitchenSnapshot externalKitchenSnapshot;
 
+    @org.hibernate.annotations.ColumnDefault("0")
     @Column(name = "voided_quantity", nullable = false)
     public Integer voided_quantity = 0;
+
+    @org.hibernate.annotations.ColumnDefault("0")
+    @Column(name = "half_discount_quantity", nullable = false)
+    public int half_discount_quantity;
+
+    // Financial projection computed before replacing original quantities and amounts.
+    @jakarta.persistence.Transient
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    public BigDecimal half_discount_amount;
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -67,6 +77,13 @@ public class OrderItem {
 
     @Column(name = "quantity")
     public Integer quantity;
+
+    @Column(name = "allo_bogo")
+    public Boolean bogo;
+
+    @jakarta.persistence.Convert(converter = FixedComboSnapshotConverter.class)
+    @Column(name = "allo_fixed_combo_snapshot", columnDefinition = "text")
+    public com.restaurant.system.allo.combo.FixedComboSnapshot fixedCombo;
 
     @Column(name = "unit_price")
     public BigDecimal unit_price;

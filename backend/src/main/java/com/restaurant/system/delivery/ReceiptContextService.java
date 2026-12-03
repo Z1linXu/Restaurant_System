@@ -105,7 +105,15 @@ public class ReceiptContextService {
             BigDecimal added=allLines.stream().filter(i->batch.equals(i.order_update_batch_id))
                 .map(com.restaurant.system.allo.AlloMoney::effectiveLine).reduce(BigDecimal.ZERO,BigDecimal::add);
             BigDecimal previous=order.subtotal_amount.subtract(added);
-            var before=com.restaurant.system.allo.AlloMoney.calculate(previous,order.discount_type,order.discount_value,false);
+            var discounted = allLines.stream().filter(i -> !batch.equals(i.order_update_batch_id)
+                && com.restaurant.system.allo.AlloMoney.halfDiscountQuantity(i) > 0).toList();
+            var discountOptions = discounted.isEmpty() ? Map.<Long, List<OrderItemOption>>of()
+                : com.restaurant.system.allo.AlloMoney.optionsByItem(
+                    options.findAllByOrderItemIds(discounted.stream().map(i -> i.id).toList()));
+            BigDecimal previousItemDiscount = discounted.stream()
+                .map(i -> com.restaurant.system.allo.AlloMoney.halfDiscountAmount(i, discountOptions.getOrDefault(i.id, List.of())))
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+            var before=com.restaurant.system.allo.AlloMoney.calculate(previous,previousItemDiscount,order.discount_type,order.discount_value,false);
             context.financial_v2=true;context.update_subtotal=added;
             context.update_discount=order.discount_amount.subtract(before.discount());
             context.update_total=order.total_amount.subtract(before.total());return;

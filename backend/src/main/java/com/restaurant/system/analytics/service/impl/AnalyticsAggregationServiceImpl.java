@@ -155,7 +155,7 @@ public class AnalyticsAggregationServiceImpl implements AnalyticsAggregationServ
         List<OrderItem> completedOrderItems = fetchOrderItems(completedOrders);
         if ("ALLO_NOUILLES_TEST".equals(store.code) && !completedOrderItems.isEmpty()) {
             var choices = orderItemOptions.findAllByOrderItemIds(completedOrderItems.stream().map(i -> i.id).toList());
-            completedOrderItems = com.restaurant.system.allo.AlloMoney.effectiveItems(completedOrderItems, choices);
+            completedOrderItems = com.restaurant.system.allo.AlloMoney.effectiveSalesItems(completedOrderItems, choices);
         }
         Map<Long, BigDecimal> costByMenuItemId = loadItemCosts(completedOrderItems);
 

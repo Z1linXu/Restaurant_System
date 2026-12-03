@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ItemCustomizationDraft, MenuItem, OrderLineItem } from '../types/ordering'
-import { buildFrozenSubmitPayload } from '../hooks/useDraftOrder'
+import { buildFrozenSubmitPayload, buildLocalLineItem } from '../hooks/useDraftOrder'
 import {
   isTerminalPrintJobPollingError,
   mapOptions,
   mapFrozenOrderItem,
   submitOrderUpdate,
+  submitIdempotentOrder,
   startOrderPrintJobCoordinator,
 } from './orderService'
 import { ApiRequestError, apiRequest } from './apiClient'
@@ -338,5 +339,40 @@ describe('frontdesk print-job coordinator', () => {
     coordinator.cancel()
     await vi.advanceTimersByTimeAsync(200)
     expect(mockedApiRequest).not.toHaveBeenCalled()
+  })
+})
+
+describe('Allô BOGO and promotion version safety', () => {
+  it('charges each base once and each paid add-on twice while retaining separate chosen quantities', () => {
+    const dish = menuItem({ price: 16.99, customization: {
+      addOns: [{ id: '201', labelEn: 'Beef', labelZh: '牛肉', optionType: 'addon', priceDelta: 3 }],
+      removeOptions: [{ id: '203', labelEn: 'No onion', labelZh: '不加葱', optionType: 'remove', priceDelta: 0 }],
+    } })
+    const line = buildLocalLineItem(dish, draft({ comboEnabled: false, quantity: 2, bogo: true, addOnQuantities: { '201': 1 }, removeIds: ['203'] }))
+    expect(line.lineSubtotal).toBe(45.98)
+    expect(line.summaryTags.map((option) => option.en)).toEqual(['Beef x2', 'No onion'])
+    expect(mapFrozenOrderItem(line, [])).toMatchObject({
+      quantity: 2, bogo: true, options: [{ option_id: 203, quantity: 1 }, { option_id: 201, quantity: 1 }],
+    })
+  })
+
+  it('keeps a promotion draft queued on a backend without support and leaves ordinary requests on the existing path', async () => {
+    const line = buildLocalLineItem(menuItem(), draft({ comboEnabled: false, bogo: true }))
+    const payload = {
+      client_order_id: 'frozen-key', idempotency_key: 'frozen-key', organization_id: 1, store_id: 1,
+      server_order_id: null, order_type: 'pickup' as const, table_no: null, pickup_no: 'T1',
+      menu_revision: 146, expected_subtotal_amount: 16, items: [mapFrozenOrderItem(line, [])],
+    }
+    mockedApiRequest.mockRejectedValueOnce(new ApiRequestError(404, 'Not found'))
+    await expect(submitIdempotentOrder(payload)).rejects.toMatchObject({ status: 503, code: 'ALLO_PROMOTIONS_UNAVAILABLE' })
+    expect(mockedApiRequest).toHaveBeenCalledTimes(1)
+    expect(mockedApiRequest.mock.calls[0][0]).toBe('/api/v1/allo/stores/1/fixed-combos')
+
+    mockedApiRequest.mockResolvedValueOnce({})
+    const ordinary = { ...payload, items: [mapFrozenOrderItem({ ...line, selection: { ...line.selection, bogo: undefined } }, [])] }
+    await submitIdempotentOrder(ordinary)
+    expect(mockedApiRequest).toHaveBeenCalledTimes(2)
+    expect(mockedApiRequest.mock.calls[1][0]).toBe('/api/v1/stores/1/orders/idempotent-submit')
+    expect(ordinary.items[0]).not.toHaveProperty('bogo')
   })
 })

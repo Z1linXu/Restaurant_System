@@ -246,7 +246,7 @@ public class TemplateMenuService {
    validateRefillEligibility(order,lines);
   for(var line:lines){
    var request=new CreateOrderItemRequest();request.menu_item_id=line.menu_item_id;request.quantity=line.quantity;
-   request.unit_price_snapshot=line.unit_price;request.station_id_snapshot=line.station_id_snapshot;
+   request.unit_price_snapshot=line.fixedCombo==null?line.unit_price:null;request.station_id_snapshot=line.station_id_snapshot;
    request.category_code_snapshot=line.category_code_snapshot;request.item_sku_snapshot=line.item_sku_snapshot;
    request.options=new ArrayList<>();
    for(var o:snapshots)if(Objects.equals(line.id,o.order_item_id)){

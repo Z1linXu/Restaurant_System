@@ -6,11 +6,13 @@ import { useConnectionStatus } from '../../hooks/useConnectionStatus'
 import { buildDefaultDraft, calculateTotals } from '../../hooks/useOrderSessions'
 import { useDraftOrder } from '../../hooks/useDraftOrder'
 import { calculateDraftLineSubtotal } from '../../utils/orderPricing'
-import type { ItemCustomizationDraft, MenuItem, OrderingCatalog } from '../../types/ordering'
+import type { ItemCustomizationDraft, MenuItem, OrderingCatalog, OrderLineItem } from '../../types/ordering'
 import { FrontdeskTopNav } from '../frontdesk/components/FrontdeskTopNav'
 import { TakeoutEntryDialog } from '../dinein/components/TakeoutEntryDialog'
 import { CategoryNav } from './components/CategoryNav'
 import { ItemCustomizationModal } from './components/ItemCustomizationModal'
+import { FixedComboModal } from './components/FixedComboModal'
+import { fetchFixedCombos, type FixedCombo } from '../../services/alloFixedComboService'
 import { MenuItemCard } from './components/MenuItemCard'
 import { OrderingTopBar } from './components/OrderingTopBar'
 import { OrderSummaryPanel } from './components/OrderSummaryPanel'
@@ -19,7 +21,7 @@ import type { ConnectionState } from '../../services/networkStatus'
 import { menuCacheNoticeDismissalKey } from '../../offline/menuCacheNotice'
 import { useAuth } from '../auth/useAuth'
 import { useCurrentStore } from '../store/useStoreContext'
-import { isQuickAddItem } from './orderingCustomizationRules'
+import { isBogoItem, isQuickAddItem } from './orderingCustomizationRules'
 import { DiningTableOrderGate } from './DiningTableOrderGate'
 import { useLocale } from '../../i18n/useLocale'
 import { searchableText } from '../../i18n/locale'
@@ -52,6 +54,8 @@ interface OrderingPageProps {
   onDraftCancelled: (slotLabel: string, tableLabel: string) => void
   onOrderSubmitted: (slotLabel: string, tableLabel: string, orderId: number, updateBatchId?: number | null) => void
 }
+
+const comboCategory = { id: 'fixed-price-combos', labelEn: 'Combo', labelZh: '套餐', labelFr: 'Combo' }
 
 interface CustomizationState {
   item: MenuItem
@@ -129,6 +133,12 @@ function OrderingWorkspace({
   const isIpadLandscape = useIpadLandscape()
   const [activeCategoryId, setActiveCategoryId] = useState('')
   const [menuSearch, setMenuSearch] = useState('')
+  const [combos, setCombos] = useState<FixedCombo[]>([])
+  const [promotionAvailable, setPromotionAvailable] = useState(false)
+  const [comboEditor, setComboEditor] = useState<{ comboId: number; item?: OrderLineItem } | null>(null)
+  const [comboEditError, setComboEditError] = useState(false)
+  const selectedCombo = combos.find((combo) => combo.id === comboEditor?.comboId)
+  const orderingCategories = useMemo(() => combos.length ? [comboCategory, ...categories] : categories, [categories, combos.length])
   const [customizationState, setCustomizationState] = useState<CustomizationState | null>(null)
   const [takeoutDialogOpen, setTakeoutDialogOpen] = useState(false)
   const [quickAddStates, setQuickAddStates] = useState<Record<string, 'idle' | 'adding' | 'added'>>({})
@@ -151,6 +161,7 @@ function OrderingWorkspace({
     lastLocalSavedAt,
     addItem,
     updateItem,
+    saveFixedComboLine,
     updateItemNote,
     updateOrderNotes,
     incrementItem,
@@ -275,6 +286,32 @@ function OrderingWorkspace({
     }
   }, [activeCategoryId, categories])
 
+  useEffect(() => {
+    if (!unifiedOrderNotes || user?.id == null) return
+    const controller = new AbortController()
+    const refresh = () => {
+      void fetchFixedCombos(storeId, false, controller.signal).then((next) => {
+        if (controller.signal.aborted || !Array.isArray(next)) return
+        setCombos(next)
+        setPromotionAvailable(true)
+      }).catch(() => {
+        if (!controller.signal.aborted) setPromotionAvailable(false)
+      })
+    }
+    refresh()
+    window.addEventListener('online', refresh)
+    window.addEventListener('focus', refresh)
+    return () => {
+      controller.abort()
+      window.removeEventListener('online', refresh)
+      window.removeEventListener('focus', refresh)
+    }
+  }, [catalog.catalog?.menuRevision, catalogUpdating, storeId, unifiedOrderNotes, user?.id])
+
+  const visibleCombos = activeCategoryId === comboCategory.id || menuSearch.trim()
+    ? combos.filter((combo) => searchableText(combo.name, combo.name_zh, combo.name_fr).includes(searchableText(menuSearch)))
+    : []
+
   const confirmedFinancial = order?.financial_version===2 && order.financial_adjusted && order.status!=='draft' ? order : null
   const { subtotal, tax, total } = useMemo(() => confirmedFinancial
     ? { subtotal:Number(confirmedFinancial.subtotal_amount),tax:Number(confirmedFinancial.tax_amount),total:Number(confirmedFinancial.total_amount) }
@@ -309,7 +346,7 @@ function OrderingWorkspace({
 
   const handleSelectMenuItem = (item: MenuItem) => {
     if (draftEditingLocked) return
-    if (isQuickAddItem(item, unifiedOrderNotes)) {
+    if (isQuickAddItem(item, unifiedOrderNotes, promotionAvailable)) {
       void addItem(item, buildDefaultDraft(item))
       return
     }
@@ -349,7 +386,7 @@ function OrderingWorkspace({
 
   const handleMenuCardAdd = async (item: MenuItem) => {
     if (draftEditingLocked) return
-    if (isQuickAddItem(item, unifiedOrderNotes)) {
+    if (isQuickAddItem(item, unifiedOrderNotes, promotionAvailable)) {
       await handleQuickAddItem(item)
       return
     }
@@ -370,6 +407,12 @@ function OrderingWorkspace({
 
   const handleEditItem = (itemId: string) => {
     const orderItem = session?.items.find((item) => item.id === itemId)
+    if (orderItem?.fixedCombo) {
+      const available = combos.some((combo) => combo.id === orderItem.fixedCombo?.id)
+      setComboEditError(!available)
+      if (available) setComboEditor({ comboId: orderItem.fixedCombo.id, item: orderItem })
+      return
+    }
     const menuItem = items.find((item) => item.id === orderItem?.menuItemId)
     if (!orderItem || !menuItem) {
       return
@@ -539,9 +582,9 @@ function OrderingWorkspace({
           compact={isIpadLandscape}
         />
 
-        {(catalogError || draftError || persistenceError) ? (
+        {(catalogError || draftError || persistenceError || comboEditError) ? (
           <div className="rounded-[24px] bg-[rgba(97,0,0,0.06)] px-5 py-4 text-base font-medium text-[var(--primary)]">
-            {catalogError ?? draftError ?? persistenceError}
+            {catalogError ?? draftError ?? persistenceError ?? t('mealCombo.unavailable')}
           </div>
         ) : null}
         {presentation?.notice ? <p className="rounded-2xl bg-[var(--surface-container-low)] px-4 py-3 text-sm text-[var(--on-surface)]">{label({ translations: presentation.notice })}</p> : null}
@@ -560,7 +603,7 @@ function OrderingWorkspace({
 
         <div className={`ordering-workspace-grid grid items-start ${isIpadLandscape ? 'grid-cols-[12rem_minmax(0,1fr)_22rem] gap-3' : 'gap-6 xl:grid-cols-[15rem_minmax(0,1fr)_27rem]'}`}>
           <Card tone="well" className={`ordering-sidebar-scroll ${isIpadLandscape ? 'rounded-[24px] p-3.5' : 'rounded-[32px] p-5'}`}>
-            <CategoryNav categories={categories} activeCategoryId={activeCategoryId} onSelect={(categoryId) => { setActiveCategoryId(categoryId); setMenuSearch('') }} compact={isIpadLandscape} />
+            <CategoryNav categories={orderingCategories} activeCategoryId={activeCategoryId} onSelect={(categoryId) => { setActiveCategoryId(categoryId); setMenuSearch('') }} compact={isIpadLandscape} />
           </Card>
 
           <Card tone="base" className={`flex flex-col overflow-hidden ${isIpadLandscape ? 'rounded-[24px] p-4' : 'rounded-[32px] p-6'}`}>
@@ -574,7 +617,7 @@ function OrderingWorkspace({
                 </p>
               </div>
               <div className={`rounded-[20px] bg-[rgba(26,28,25,0.04)] font-semibold text-[var(--muted)] ${isIpadLandscape ? 'px-3 py-2 text-[0.8rem]' : 'px-4 py-3 text-sm'}`}>
-                {menuSearch.trim() ? t('menu.results') : label({ en: categories.find((category) => category.id === activeCategoryId)?.labelEn, zh: categories.find((category) => category.id === activeCategoryId)?.labelZh, fr: categories.find((category) => category.id === activeCategoryId)?.labelFr })}
+                {menuSearch.trim() ? t('menu.results') : label({ en: orderingCategories.find((category) => category.id === activeCategoryId)?.labelEn, zh: orderingCategories.find((category) => category.id === activeCategoryId)?.labelZh, fr: orderingCategories.find((category) => category.id === activeCategoryId)?.labelFr })}
               </div>
             </div>
 
@@ -586,6 +629,17 @@ function OrderingWorkspace({
               </div>
             ) : (
               <div className={`ordering-menu-scroll grid ${isIpadLandscape ? 'gap-3 md:grid-cols-2' : 'gap-5 md:grid-cols-2'}`}>
+                {visibleCombos.map((combo) => (
+                  <button key={`combo:${combo.id}`} type="button" disabled={draftEditingLocked || !promotionAvailable}
+                    onClick={() => { setComboEditError(false); setComboEditor({ comboId: combo.id }) }}
+                    className="flex min-h-36 flex-col justify-center gap-3 rounded-[24px] bg-white p-4 text-left shadow-sm hover:ring-2 hover:ring-[var(--primary)] disabled:opacity-50">
+                    <span className="flex w-full items-baseline justify-between gap-2">
+                      <span className="text-xl font-extrabold">{label({ en: combo.name, zh: combo.name_zh, fr: combo.name_fr })}</span>
+                      <span className="font-extrabold text-[var(--primary)]">${Number(combo.price).toFixed(2)}</span>
+                    </span>
+                    <span className="text-[var(--muted)]">{combo.groups.map((group) => `${group.quantity} × ${t(`mealCombo.${group.group_code}`)}`).join(' · ')}</span>
+                  </button>
+                ))}
                 {filteredItems.map((item) => (
                   <MenuItemCard
                     key={item.id}
@@ -655,9 +709,23 @@ function OrderingWorkspace({
         </div>
       </div>
 
+      {selectedCombo && comboEditor ? (
+        <FixedComboModal key={`${comboEditor.comboId}:${comboEditor.item?.id ?? 'new'}`}
+          combo={selectedCombo}
+          items={items}
+          editing={Boolean(comboEditor.item)}
+          initialComponents={comboEditor.item?.fixedCombo?.components}
+          disabled={draftEditingLocked}
+          allowBogo={promotionAvailable}
+          onClose={() => setComboEditor(null)}
+          onSave={(line) => { void saveFixedComboLine(line, comboEditor.item?.id); setComboEditor(null) }}
+        />
+      ) : null}
+
       {customizationState ? (
         <ItemCustomizationModal
           allowRiceNotes={unifiedOrderNotes}
+          allowBogo={promotionAvailable && isBogoItem(customizationState.item)}
           item={customizationState.item}
           draft={customizationState.draft}
           mode={customizationState.mode}

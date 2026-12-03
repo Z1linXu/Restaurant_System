@@ -2479,3 +2479,31 @@ Retired B1-B8 spicy groups are exactly `allo_spicy_an_b1_v1` through `b8_v1`.
 They and their bound SPICY_LEVEL options are soft-disabled with a menu revision.
 Only persisted/frozen stale selections of these identities retain compatibility;
 new selections have no required/default spice, while old order/print snapshots stay.
+
+### Allô promotions and fixed-price combos (V46–V48)
+
+- V2 Allô adjustments accept `ITEM_HALF_OFF` and `REMOVE_ITEM_HALF_OFF` with
+  selected item IDs and quantities, using the existing preview, revision, and
+  idempotency contract. Apply the single order discount after any item discount
+  and calculate tax on the resulting net amount. Detail returns item and order
+  discount amounts separately.
+- In-store item requests may use `bogo: true`. The stored line quantity is the
+  paid quantity. The existing production and beverage task for the line uses
+  twice that quantity. Positive Add-on prices apply to both portions and
+  per-serving configuration is shared. Order responses include `bogo` when used.
+- `GET /api/v1/allo/stores/{storeId}/fixed-combos` returns enabled definitions.
+  Owner and Manager use `?manage=true`, POST and PUT to manage definitions. PUT
+  requires the current revision. A submitted line uses `fixed_combo_id`,
+  `fixed_combo_revision`, quantity 1, and `fixed_combo_components`. Each
+  component specifies its `group_code`, menu item ID, quantity 1 and normal
+  item options. Store-owned item/category membership and required options are
+  checked server-side. One order-item snapshot is returned per actual portion,
+  linked by `fixed_combo.group_id`.
+- The backend allocates the package price to the components in whole cents and
+  adds charged Add-ons. This keeps child quantities and revenue available for
+  Analytics and gives voids and item discounts a deterministic monetary basis.
+  Receipt presentation displays the package base once and lists selected items.
+- The standard catalog schema and hash are unchanged. D2-1 through D2-5 are
+  ordinary Store-owned drink items. The old D2 remains in historic snapshots.
+  An outdated selection that conflicts with current catalog validation retains
+  its local draft for review. The new bundled interface requires Allô APK 1.3.0.

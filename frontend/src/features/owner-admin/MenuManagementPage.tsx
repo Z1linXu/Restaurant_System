@@ -13,6 +13,7 @@ import {
 import { ApiRequestError } from '../../services/apiClient'
 import { MenuOptionsPanel } from './MenuOptionsPanel'
 import { ComboConfigurationPanel } from './ComboConfigurationPanel'
+import { FixedComboManagementPanel } from './FixedComboManagementPanel'
 import { AddonCatalogPanel } from './AddonCatalogPanel'
 import { RemoveCatalogPanel } from './RemoveCatalogPanel'
 import { PrintingRulesMenuPanel } from './PrintingRulesMenuPanel'
@@ -138,7 +139,7 @@ function sameSavedValues(expected: MenuItemEditorState, actual: MenuItemEditorSt
 
 export function MenuManagementPage() {
   const { t, label } = useLocale()
-  const { storeId } = useCurrentStore()
+  const { storeId, storeCode } = useCurrentStore()
   const { isFrontdesk, isOwner, isManager } = useAuth()
   const canManageTemplate = Boolean(isOwner || isManager)
   const [overview, setOverview] = useState<PlatformAdminOverview | null>(null)
@@ -160,6 +161,7 @@ export function MenuManagementPage() {
   const [reorderMode, setReorderMode] = useState(false)
   const [filtersBeforeReorder, setFiltersBeforeReorder] = useState<MenuItemReorderFilters | null>(null)
   const [rebuildDate, setRebuildDate] = useState(new Date().toISOString().slice(0, 10))
+  const canManageFixedCombos = canManageTemplate && storeCode === 'ALLO_NOUILLES_TEST' && Number(selectedStoreId) === storeId
   const [activeSection, setActiveSection] = useState<MenuManagementSection>(() => menuManagementSection(typeof window === 'undefined' ? '' : window.location?.search ?? ''))
   const [modifierSection, setModifierSection] = useState<'addons' | 'removes'>(() => typeof window !== 'undefined' && new URLSearchParams(window.location?.search ?? '').get('modifiers') === 'removes' ? 'removes' : 'addons')
 
@@ -659,6 +661,7 @@ export function MenuManagementPage() {
                 ['categories', t('menu.categories')],
                 ['stations', t('menu.stations')],
                 ['combo', t('menu.combo')],
+                ...(canManageFixedCombos ? [['fixed_combos', t('mealCombo.manage')]] : []),
                 ['pricing', t('menu.pricing')],
                 ['printing_display_rules', t('menu.displayRules')],
               ].map(([key, label]) => (
@@ -710,6 +713,10 @@ export function MenuManagementPage() {
             ) : null}
 
             {activeSection === 'printing_display_rules' ? <PrintingRulesMenuPanel key={selectedStoreId} storeId={Number(selectedStoreId)} onToast={showToast} /> : null}
+
+            {activeSection === 'fixed_combos' && canManageFixedCombos ? (
+              <FixedComboManagementPanel key={selectedStoreId} storeId={Number(selectedStoreId)} categories={categories.filter((category) => (overview?.menu_categories ?? []).find((record) => Number(record.id) === category.id)?.code !== 'CATEGORY_ADD_ON')} menuItems={menuItems} />
+            ) : null}
 
             {activeSection === 'combo' ? (
               <ComboConfigurationPanel

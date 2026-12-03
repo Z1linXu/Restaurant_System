@@ -1,6 +1,6 @@
 import { useLocale } from '../../i18n/useLocale'
 import { withMenuCode } from '../../utils/menuCode'
-import { actionLabel, money, type Amounts, type FinancialDetail, type Ledger } from './alloSalesService'
+import { actionLabel, money, type Amounts, type FinancialDetail, type FinancialItem, type Ledger } from './alloSalesService'
 
 const amountLabels: Record<keyof Amounts, string> = {
   gross: '折扣前',
@@ -76,41 +76,93 @@ function DeletedLabel({ removed, original }: { removed: number; original: number
   )
 }
 
-export function AlloOrderItems({ detail }: { detail: FinancialDetail }) {
+function FinancialItemRow({ item }: { item: FinancialItem }) {
   const { label, t } = useLocale()
   return (
+    <div className="rounded-[18px] bg-stone-50 px-4 py-3">
+      <div className="flex items-start justify-between gap-3">
+        <p className="text-lg font-bold">
+          {withMenuCode(item.item_sku_snapshot, label({
+            zh: item.item_name_snapshot_zh, en: item.item_name_snapshot_en, fr: item.item_name_snapshot_fr,
+          }))}
+          <DeletedLabel removed={item.voided_quantity} original={item.quantity} />
+        </p>
+        <p className="shrink-0 text-right font-semibold">
+          ×{item.quantity}
+          {!item.fixed_combo && <span className="ml-3 font-normal">{money(item.net_line_amount ?? item.effective_line_amount)}</span>}
+        </p>
+      </div>
+      {item.bogo && (
+        <p className="mt-1 text-sm font-semibold">
+          BOGO · {label({ zh: '赠送', en: 'Free', fr: 'Offert' })} ×{item.quantity - item.voided_quantity}
+        </p>
+      )}
+      {!!item.options.length && (
+        <ul className="mt-1 space-y-1 pl-4 text-sm text-stone-700">
+          {item.options.map(option => (
+            <li key={option.id}>
+              {label({ zh: option.option_name_snapshot_zh, en: option.option_name_snapshot_en, fr: option.option_name_snapshot_fr })}
+              {' ×'}{option.quantity}
+              {(option.charge_amount ?? 0) > 0 && <span className="ml-2">+{money(option.charge_amount)}</span>}
+              <DeletedLabel removed={option.voided_quantity} original={option.quantity} />
+            </li>
+          ))}
+        </ul>
+      )}
+      {(item.half_discount_quantity ?? 0) > 0 && (
+        <p className="mt-1 text-sm font-semibold">
+          {money(item.effective_line_amount)} · 50% OFF ×{item.half_discount_quantity}
+          {' · −'}{money(item.half_discount_amount)} → {money(item.net_line_amount)}
+        </p>
+      )}
+      {item.notes && <p className="mt-1 text-sm">{t('order.note')}：{item.notes}</p>}
+    </div>
+  )
+}
+
+export function AlloOrderItems({ detail }: { detail: FinancialDetail }) {
+  const { label } = useLocale()
+  const comboGroups = new Map<string, FinancialItem[]>()
+  const sections: FinancialItem[][] = []
+  for (const item of detail.items) {
+    if (!item.fixed_combo) {
+      sections.push([item])
+      continue
+    }
+    const id = item.fixed_combo.group_id
+    const group = comboGroups.get(id)
+    if (group) {
+      group.push(item)
+    } else {
+      const children = [item]
+      sections.push(children)
+      comboGroups.set(id, children)
+    }
+  }
+
+  return (
     <div className="space-y-3">
-      {detail.items.map(item => (
-        <div key={item.id} className="rounded-[18px] bg-stone-50 px-4 py-3">
-          <div className="flex items-start justify-between gap-3">
-            <p className="text-lg font-bold">
-              {withMenuCode(item.item_sku_snapshot, label({
-                zh: item.item_name_snapshot_zh, en: item.item_name_snapshot_en, fr: item.item_name_snapshot_fr,
-              }))}
-              <DeletedLabel removed={item.voided_quantity} original={item.quantity} />
-            </p>
-            <p className="shrink-0 text-right font-semibold">
-              ×{item.quantity}<span className="ml-3 font-normal">{money(item.effective_line_amount)}</span>
-            </p>
+      {sections.map(items => {
+        const first = items[0]
+        const combo = first.fixed_combo
+        if (!combo) return <FinancialItemRow key={first.id} item={first} />
+        return (
+          <div className="rounded-[18px] border border-stone-200 p-3" key={combo.group_id}>
+            <h3 className="flex justify-between gap-3 px-2 pb-2 text-lg font-bold">
+              <span>{combo.group_code} {label({ en: combo.name, zh: combo.name_zh, fr: combo.name_fr })}</span>
+              <span>{money(combo.price)}</span>
+            </h3>
+            <div className="space-y-1">
+              {items.map(item => <FinancialItemRow key={item.id} item={item} />)}
+            </div>
           </div>
-          {!!item.options.length && (
-            <ul className="mt-1 space-y-1 pl-4 text-sm text-stone-700">
-              {item.options.map(option => (
-                <li key={option.id}>
-                  {label({ zh: option.option_name_snapshot_zh, en: option.option_name_snapshot_en, fr: option.option_name_snapshot_fr })}
-                  {' ×'}{option.quantity}
-                  <DeletedLabel removed={option.voided_quantity} original={option.quantity} />
-                </li>
-              ))}
-            </ul>
-          )}
-          {item.notes && <p className="mt-1 text-sm">{t('order.note')}：{item.notes}</p>}
-        </div>
-      ))}
+        )
+      })}
       {detail.order.order_notes && <p className="whitespace-pre-wrap rounded-xl bg-stone-50 p-3 text-sm">整单备注：{detail.order.order_notes}</p>}
       {detail.order.discount_name && (
         <p className="text-sm font-semibold">
           {detail.order.discount_coupon_id ? 'Coupon' : '折扣'} · {detail.order.discount_name}
+          {detail.order_discount_amount != null && ' · −' + money(detail.order_discount_amount)}
         </p>
       )}
     </div>

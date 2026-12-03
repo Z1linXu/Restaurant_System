@@ -29,6 +29,9 @@ import com.restaurant.system.menu.repository.MenuItemOptionRepository;
 import com.restaurant.system.menu.repository.MenuItemRepository;
 import com.restaurant.system.menu.service.StoreComboConfigurationService;
 import com.restaurant.system.order.dto.CreateOrderItemOptionRequest;
+import com.restaurant.system.allo.AlloPromotions;
+import com.restaurant.system.allo.combo.FixedComboService;
+import com.restaurant.system.allo.combo.FixedComboSnapshot;
 import com.restaurant.system.order.dto.CreateOrderItemRequest;
 import com.restaurant.system.order.dto.CreateOrderRequest;
 import com.restaurant.system.order.dto.CreateOrderUpdateRequest;
@@ -104,6 +107,8 @@ public class OrderServiceImpl implements OrderService {
 
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     private com.restaurant.system.allo.AlloSalesService alloSales;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private FixedComboService fixedCombos;
     private static final String ORDER_STATUS_DRAFT = "draft";
     private static final String ORDER_STATUS_SUBMITTED = "submitted";
     private static final String ORDER_STATUS_PREPARING = "preparing";
@@ -310,7 +315,7 @@ public class OrderServiceImpl implements OrderService {
         Order savedOrder = orderRepository.save(order);
 
         for (CreateOrderItemRequest itemRequest : normalizeItemRequests(request.items)) {
-            addDraftOrderItemInternal(savedOrder, itemRequest, now);
+            addDraftOrderLines(savedOrder, itemRequest, now);
         }
 
         if (savedOrder.kitchenMirror()) {
@@ -381,7 +386,7 @@ public class OrderServiceImpl implements OrderService {
         Order order = requireItemEditableOrder(id);
         requireDraftForLegacyItemMutation(order);
         LocalDateTime now = LocalDateTime.now();
-        OrderItem orderItem = addDraftOrderItemInternal(order, request, now);
+        addDraftOrderLines(order, request, now);
         recalculateOrderAmounts(order, now);
         return loadOrderResponse(order.id);
     }
@@ -393,12 +398,10 @@ public class OrderServiceImpl implements OrderService {
         requireDraftForLegacyItemMutation(order);
         OrderItem orderItem = requireEditableOrderItem(order, itemId);
         LocalDateTime now = LocalDateTime.now();
+        requireEditableDraftComponent(orderItem);
+        validateBogoQuantity(orderItem.bogo, request.quantity);
         orderItem.quantity = request.quantity;
-        orderItem.line_amount = calculateLineAmount(
-            orderItem.unit_price,
-            orderItem.quantity,
-            loadOrderItemOptions(orderItem.id)
-        );
+        orderItem.line_amount = AlloPromotions.lineAmount(orderItem, loadOrderItemOptions(orderItem.id));
         orderItem.updated_at = now;
         if (isSubmittedOrder(order)) {
             markSubmittedModification(order, now);
@@ -420,7 +423,9 @@ public class OrderServiceImpl implements OrderService {
         OrderItem orderItem = requireEditableOrderItem(order, itemId);
         LocalDateTime now = LocalDateTime.now();
 
+        requireEditableDraftComponent(orderItem);
         if (request.quantity != null) {
+            validateBogoQuantity(orderItem.bogo, request.quantity);
             if (request.quantity < 1) {
                 throw new BusinessException("quantity must be at least 1");
             }
@@ -436,11 +441,7 @@ public class OrderServiceImpl implements OrderService {
         orderItemRepository.save(orderItem);
 
         replaceOrderItemOptions(orderItem, order.store_id, normalizeOptionRequests(request.options), now);
-        orderItem.line_amount = calculateLineAmount(
-            orderItem.unit_price,
-            orderItem.quantity,
-            loadOrderItemOptions(orderItem.id)
-        );
+        orderItem.line_amount = AlloPromotions.lineAmount(orderItem, loadOrderItemOptions(orderItem.id));
         orderItem.updated_at = now;
         if (isSubmittedOrder(order)) {
             markSubmittedModification(order, now);
@@ -472,8 +473,15 @@ public class OrderServiceImpl implements OrderService {
             recalculateOrderStatusAfterSubmittedModification(order, now);
             publishOrderEvent("order.modified_after_submit", order, orderItem.id, null, null);
         } else {
-            orderItemOptionRepository.deleteByOrderItemId(orderItem.id);
-            orderItemRepository.delete(orderItem);
+            List<OrderItem> removed = orderItem.fixedCombo == null ? List.of(orderItem)
+                : orderItemRepository.findAllByOrderId(order.id).stream()
+                    .filter(member -> member.fixedCombo != null
+                        && member.fixedCombo.group_id().equals(orderItem.fixedCombo.group_id()))
+                    .toList();
+            for (OrderItem member : removed) {
+                orderItemOptionRepository.deleteByOrderItemId(member.id);
+                orderItemRepository.delete(member);
+            }
         }
         recalculateOrderAmounts(order, now);
         return loadOrderResponse(order.id);
@@ -507,9 +515,7 @@ public class OrderServiceImpl implements OrderService {
             Map<Long, List<OrderItemOption>> optionsByItemId = groupOptionsByOrderItemId(orderItemOptions);
             for (OrderItem item : orderItems) {
                 if (!isActiveOrderItem(item)) continue;
-                item.line_amount = calculateLineAmount(
-                    item.unit_price, item.quantity, optionsByItemId.getOrDefault(item.id, List.of())
-                );
+                item.line_amount = AlloPromotions.lineAmount(item, optionsByItemId.getOrDefault(item.id, List.of()));
                 item.updated_at = now;
                 orderItemRepository.save(item);
             }
@@ -602,7 +608,7 @@ public class OrderServiceImpl implements OrderService {
             existingDraft.updated_at = now;
             orderRepository.save(existingDraft);
             for (CreateOrderItemRequest itemRequest : normalizeItemRequests(request.items)) {
-                addDraftOrderItemInternal(existingDraft, itemRequest, now);
+                addDraftOrderLines(existingDraft, itemRequest, now);
             }
             recalculateOrderAmounts(existingDraft, now);
             draft = loadOrderResponse(existingDraft.id);
@@ -626,9 +632,11 @@ public class OrderServiceImpl implements OrderService {
         OrderUpdateBatch existingBatch = orderUpdateBatchRepository
             .findByOrderIdAndIdempotencyKey(order.id, idempotencyKey)
             .orElse(null);
+        boolean hashUpdate = request.order_notes != null || normalizeItemRequests(request.items).stream()
+            .anyMatch(item -> item.fixed_combo_id != null || Boolean.TRUE.equals(item.bogo));
         if (existingBatch != null) {
-            if (request.order_notes != null || existingBatch.notes_request_hash != null) {
-                if (request.order_notes == null || !Objects.equals(existingBatch.notes_request_hash, orderNoteHashes.hashNotesUpdate(request))) {
+            if (hashUpdate || existingBatch.notes_request_hash != null) {
+                if (!hashUpdate || !Objects.equals(existingBatch.notes_request_hash, orderNoteHashes.hashNotesUpdate(request))) {
                     throw new OrderSubmissionException("IDEMPOTENCY_CONFLICT", HttpStatus.CONFLICT,
                         "This update key was already used with different order content");
                 }
@@ -664,18 +672,19 @@ public class OrderServiceImpl implements OrderService {
         batch.revision = nextRevision;
         batch.idempotency_key = idempotencyKey;
         batch.order_notes_changed = notesChanged;
-        batch.notes_request_hash = request.order_notes == null ? null : orderNoteHashes.hashNotesUpdate(request);
+        batch.notes_request_hash = hashUpdate ? orderNoteHashes.hashNotesUpdate(request) : null;
         batch.created_by = userId;
         batch.created_at = now;
         batch = orderUpdateBatchRepository.save(batch);
 
         List<OrderItem> addedItems = new ArrayList<>();
         for (CreateOrderItemRequest itemRequest : request.items == null ? List.<CreateOrderItemRequest>of() : request.items) {
-            OrderItem addedItem = addDraftOrderItemInternal(order, itemRequest, now);
-            addedItem.added_revision = nextRevision;
-            addedItem.order_update_batch_id = batch.id;
-            markSubmittedModification(addedItem, now);
-            addedItems.add(orderItemRepository.save(addedItem));
+            for (OrderItem addedItem : addDraftOrderLines(order, itemRequest, now)) {
+                addedItem.added_revision = nextRevision;
+                addedItem.order_update_batch_id = batch.id;
+                markSubmittedModification(addedItem, now);
+                addedItems.add(orderItemRepository.save(addedItem));
+            }
         }
 
         List<OrderItemOption> addedOptions = notesOnly ? List.of() : loadOptionsForOrderItems(addedItems);
@@ -1058,7 +1067,53 @@ public class OrderServiceImpl implements OrderService {
         return orderItem;
     }
 
-    private OrderItem addDraftOrderItemInternal(Order order, CreateOrderItemRequest itemRequest, LocalDateTime now) {
+    private List<OrderItem> addDraftOrderLines(Order order, CreateOrderItemRequest request, LocalDateTime now) {
+        if (request.fixed_combo_id == null) {
+            if (request.fixed_combo_components != null || request.fixed_combo_revision != null || request.group_code != null) {
+                throw new BusinessException("FIXED_COMBO_INVALID");
+            }
+            return List.of(addDraftOrderItemInternal(order, request, null, null, now));
+        }
+        if (request.menu_item_id != null || !Integer.valueOf(1).equals(request.quantity)
+                || Boolean.TRUE.equals(request.bogo) || request.external_kitchen_snapshot != null
+                || request.options != null && !request.options.isEmpty() || request.group_code != null) {
+            throw new BusinessException("FIXED_COMBO_INVALID");
+        }
+        if (fixedCombos == null) throw new BusinessException("ALLO_FIXED_COMBOS_UNAVAILABLE");
+
+        var components = request.fixed_combo_components;
+        var config = fixedCombos.resolve(order, request.fixed_combo_id, request.fixed_combo_revision, components);
+        String groupId = java.util.UUID.randomUUID().toString();
+        List<OrderItem> lines = new ArrayList<>(components.size());
+        for (int position = 0; position < components.size(); position++) {
+            CreateOrderItemRequest selected = components.get(position);
+            // Combo metadata, base allocation and routing always come from server-owned catalog data.
+            CreateOrderItemRequest component = new CreateOrderItemRequest();
+            component.menu_item_id = selected.menu_item_id;
+            component.quantity = 1;
+            component.notes = selected.notes;
+            component.options = selected.options;
+            component.bogo = selected.bogo;
+            var snapshot = new FixedComboSnapshot(groupId, config.id(), config.revision(), selected.group_code,
+                config.name(), config.name_zh(), config.name_fr(), config.price(), position);
+            BigDecimal allocated = AlloPromotions.allocatedComboPrice(config.price(), components.size(), position);
+            lines.add(addDraftOrderItemInternal(order, component, snapshot, allocated, now));
+        }
+        return lines;
+    }
+
+    private void requireEditableDraftComponent(OrderItem item) {
+        if (item.fixedCombo != null) throw new BusinessException("FIXED_COMBO_REPLACE_AS_GROUP");
+    }
+
+    private void validateBogoQuantity(Boolean bogo, Integer quantity) {
+        if (Boolean.TRUE.equals(bogo) && (quantity == null || quantity < 1 || quantity > Integer.MAX_VALUE / 2)) {
+            throw new BusinessException("ITEM_QUANTITY_INVALID");
+        }
+    }
+
+    private OrderItem addDraftOrderItemInternal(Order order, CreateOrderItemRequest itemRequest,
+            FixedComboSnapshot combo, BigDecimal allocatedComboPrice, LocalDateTime now) {
         boolean raw = itemRequest.external_kitchen_snapshot != null && itemRequest.external_kitchen_snapshot.rawRoot();
         if (itemRequest.external_kitchen_snapshot != null && !order.kitchenMirror())
             throw new BusinessException("External kitchen fallback requires Kitchen Mirror");
@@ -1078,6 +1133,24 @@ public class OrderServiceImpl implements OrderService {
         if (categoryCode == null || categoryCode.isBlank()) {
             categoryCode = findMenuCategory(menuItem).code;
         }
+        boolean bogo = Boolean.TRUE.equals(itemRequest.bogo);
+        if (bogo) {
+            if (alloSales == null || !alloSales.enabled(order.store_id) || order.kitchenMirror()
+                    || order.external_source != null || menuItem == null
+                    || !Set.of("dine_in", "pickup", "takeout").contains(order.order_type == null ? "" : order.order_type)
+                    || !Boolean.TRUE.equals(menuItem.is_active) || Boolean.TRUE.equals(menuItem.is_sold_out)
+                    || "ADDON".equalsIgnoreCase(menuItem.item_type)
+                    || "ADD_ON".equalsIgnoreCase(menuItem.item_type)
+                    || "CATEGORY_ADD_ON".equals(findMenuCategory(menuItem).code)
+                    || menuItem.refill_category_code != null) {
+                throw new BusinessException("ALLO_BOGO_UNAVAILABLE");
+            }
+            if (itemRequest.unit_price_snapshot != null
+                    && itemRequest.unit_price_snapshot.compareTo(menuItem.base_price) != 0) {
+                throw new BusinessException("MENU_PRICE_CHANGED: refresh menu and retain draft");
+            }
+            validateBogoQuantity(true, itemRequest.quantity);
+        }
 
         OrderItem orderItem = new OrderItem();
         orderItem.order_id = order.id;
@@ -1092,9 +1165,10 @@ public class OrderServiceImpl implements OrderService {
         orderItem.item_name_snapshot_en = firstNonBlank(itemRequest.item_name_snapshot_en, menuItem == null ? null : menuItem.name_en);
         orderItem.item_name_snapshot_fr = menuItem == null ? null : menuItem.name_fr;
         orderItem.quantity = itemRequest.quantity;
-        orderItem.unit_price = itemRequest.unit_price_snapshot != null
-            ? itemRequest.unit_price_snapshot
-            : defaultIfNull(menuItem.base_price);
+        orderItem.unit_price = combo != null ? allocatedComboPrice : itemRequest.unit_price_snapshot != null
+            ? itemRequest.unit_price_snapshot : defaultIfNull(menuItem.base_price);
+        orderItem.fixedCombo = combo;
+        orderItem.bogo = bogo ? true : null;
         orderItem.combo_role = normalizeComboRole(itemRequest.combo_role);
         orderItem.combo_group_no = normalizeComboGroupNo(orderItem.combo_role, itemRequest.combo_group_no);
         orderItem.status = null;
@@ -1113,7 +1187,10 @@ public class OrderServiceImpl implements OrderService {
             normalizeOptionRequests(itemRequest.options),
             now
         );
-        savedOrderItem.line_amount = calculateLineAmount(savedOrderItem.unit_price, savedOrderItem.quantity, savedOptions);
+        savedOrderItem.line_amount = AlloPromotions.lineAmount(savedOrderItem, savedOptions);
+        if ((bogo || combo != null) && savedOrderItem.line_amount.signum() < 0) {
+            throw new BusinessException("ITEM_AMOUNT_INVALID");
+        }
         savedOrderItem.updated_at = now;
         return orderItemRepository.save(savedOrderItem);
     }
@@ -1375,7 +1452,7 @@ public class OrderServiceImpl implements OrderService {
                 optionsByOrderItemId.getOrDefault(orderItem.id, List.of())
             );
             beverageItem.status = BEVERAGE_STATUS_PENDING;
-            beverageItem.quantity = orderItem.quantity;
+            beverageItem.quantity = AlloPromotions.preparationQuantity(orderItem);
             beverageItem.created_at = now;
             beverageItems.add(beverageItem);
         }
@@ -1464,7 +1541,7 @@ public class OrderServiceImpl implements OrderService {
             }
             beverageItem.item_name_snapshot_zh = orderItem.item_name_snapshot_zh;
             beverageItem.item_name_snapshot_en = orderItem.item_name_snapshot_en;
-            beverageItem.quantity = orderItem.quantity;
+            beverageItem.quantity = AlloPromotions.preparationQuantity(orderItem);
             beverageItem.special_instructions_snapshot = buildBeverageInstructionsSnapshot(orderItem, orderItemOptions);
             frontdeskBeverageItemRepository.save(beverageItem);
             return;
@@ -1487,7 +1564,7 @@ public class OrderServiceImpl implements OrderService {
             }
             kitchenTask.item_name_snapshot_zh = buildKitchenDisplayNameZh(menuItem, orderItem, printingRules);
             kitchenTask.item_name_snapshot_en = orderItem.item_name_snapshot_en;
-            kitchenTask.quantity = orderItem.quantity;
+            kitchenTask.quantity = AlloPromotions.preparationQuantity(orderItem);
             kitchenTask.special_instructions_snapshot = buildSpecialInstructionsSnapshot(menuItem, orderItem, orderItemOptions, printingRules);
             kitchenTaskRepository.save(kitchenTask);
         }
@@ -1522,7 +1599,7 @@ public class OrderServiceImpl implements OrderService {
         kitchenTask.item_name_snapshot_en = orderItem.item_name_snapshot_en;
         kitchenTask.special_instructions_snapshot = buildSpecialInstructionsSnapshot(menuItem, orderItem, orderItemOptions, printingRules);
         kitchenTask.status = KitchenTaskStatus.pending.name();
-        kitchenTask.quantity = orderItem.quantity;
+        kitchenTask.quantity = AlloPromotions.preparationQuantity(orderItem);
         kitchenTask.created_at = now;
         return kitchenTaskRepository.save(kitchenTask);
     }
@@ -1685,17 +1762,6 @@ public class OrderServiceImpl implements OrderService {
         return orderItem;
     }
 
-    private BigDecimal calculateLineAmount(BigDecimal unitPrice, Integer quantity, List<OrderItemOption> options) {
-        // Option quantity is per bowl/item, including Size, Combo and paid Add-ons.
-        BigDecimal configuredUnitPrice = defaultIfNull(unitPrice);
-        for (OrderItemOption option : options) {
-            configuredUnitPrice = configuredUnitPrice.add(
-                defaultIfNull(option.price_delta).multiply(BigDecimal.valueOf(option.quantity))
-            );
-        }
-        return configuredUnitPrice.multiply(BigDecimal.valueOf(quantity));
-    }
-
     private List<OrderItemOption> loadOptionsForOrderItems(List<OrderItem> orderItems) {
         List<Long> orderItemIds = orderItems.stream().map(orderItem -> orderItem.id).toList();
         if (orderItemIds.isEmpty()) {
@@ -1762,7 +1828,7 @@ public class OrderServiceImpl implements OrderService {
                 printingRules
             );
             kitchenTask.status = KitchenTaskStatus.pending.name();
-            kitchenTask.quantity = orderItem.quantity;
+            kitchenTask.quantity = AlloPromotions.preparationQuantity(orderItem);
             kitchenTask.priority = null;
             kitchenTask.created_at = now;
             kitchenTasks.add(kitchenTask);
@@ -1791,7 +1857,7 @@ public class OrderServiceImpl implements OrderService {
             List<MenuItemBom> itemBoms = menuItemBomRepository.findAllByMenuItemId(orderItem.menu_item_id);
             for (MenuItemBom itemBom : itemBoms) {
                 BigDecimal qtyChange = itemBom.qty_per_unit
-                    .multiply(BigDecimal.valueOf(orderItem.quantity))
+                    .multiply(BigDecimal.valueOf(AlloPromotions.preparationQuantity(orderItem)))
                     .negate();
                 consumeInventory(order, itemBom.inventory_item_id, qtyChange, now);
             }
@@ -1801,7 +1867,9 @@ public class OrderServiceImpl implements OrderService {
                     menuItemOptionBomRepository.findAllByMenuItemOptionId(orderItemOption.option_id);
                 for (MenuItemOptionBom optionBom : optionBoms) {
                     BigDecimal qtyChange = optionBom.qty_per_unit
-                        .multiply(BigDecimal.valueOf(orderItemOption.quantity))
+                        .multiply(BigDecimal.valueOf(Boolean.TRUE.equals(orderItem.bogo)
+                            ? Math.multiplyExact(orderItemOption.quantity, AlloPromotions.preparationQuantity(orderItem))
+                            : orderItemOption.quantity))
                         .negate();
                     consumeInventory(order, optionBom.inventory_item_id, qtyChange, now);
                 }
@@ -1913,6 +1981,8 @@ public class OrderServiceImpl implements OrderService {
             response.item_name_snapshot_en = orderItem.item_name_snapshot_en;
             response.item_name_snapshot_fr = orderItem.item_name_snapshot_fr;
             response.quantity = orderItem.quantity;
+            response.bogo = orderItem.bogo;
+            response.fixed_combo = orderItem.fixedCombo;
             response.unit_price = defaultIfNull(orderItem.unit_price);
             response.line_amount = defaultIfNull(orderItem.line_amount);
             response.combo_group_no = orderItem.combo_group_no;
