@@ -2,6 +2,7 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { appI18n } from '../../i18n/engine'
 import { AlloOrderActions } from './AlloOrderActions'
+import { AlloPaymentDetail } from './AlloPaymentDetail'
 import { salesApi, type Adjustment, type FinancialDetail } from './alloSalesService'
 
 vi.mock('./alloSalesService', async (importOriginal) => ({
@@ -28,6 +29,20 @@ const detail: FinancialDetail = {
   adjustments: [],
   printing_notice: '',
 }
+
+it('ignores a late payment correction after switching to a different order', async () => {
+  const settled:FinancialDetail = {...detail, order:{...detail.order,store_id:1}, can_correct_payment:true,
+    payment:{method:'CARD',received:55.19,paid_at:null,payment_date:null,actor_name:null,coupon_amount:0,coupon_name:null,version:1}}
+  let finish!: (d:FinancialDetail) => void
+  vi.mocked(salesApi).mockImplementationOnce(() => new Promise<FinancialDetail>(resolve => { finish=resolve }))
+  const onChanged=vi.fn()
+  await act(async () => { renderer=create(<AlloPaymentDetail detail={settled} store={1} onChanged={onChanged}/>) })
+  await act(async () => { renderer!.root.findByType('button').props.onClick() })
+  const next={...settled,order:{...settled.order,id:2}}
+  await act(async () => { renderer!.update(<AlloPaymentDetail detail={next} store={1} onChanged={onChanged}/>) })
+  await act(async () => { finish(settled) })
+  expect(onChanged).not.toHaveBeenCalled()
+})
 
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)

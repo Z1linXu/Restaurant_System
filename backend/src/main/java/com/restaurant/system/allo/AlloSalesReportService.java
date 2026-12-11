@@ -16,6 +16,8 @@ import org.springframework.transaction.annotation.*;
 
 @Service
 public class AlloSalesReportService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private AlloCheckoutLedger checkoutLedger;
     private final AlloSalesService sales;
     private final OrderRepository orders;
     private final JdbcTemplate db;
@@ -42,8 +44,11 @@ public class AlloSalesReportService {
         var result=new LinkedHashMap<String,Object>();result.put("store_id",store);result.put("business_date",date);
         result.put("timezone",stores.findById(store).orElseThrow().timezone);result.put("generated_at",Instant.now().toString());
         result.put("gross",AlloMoney.cents(gross));result.put("discount",AlloMoney.cents(discount));result.put("net",AlloMoney.cents(net));
-        result.put("tax",AlloMoney.cents(tax));result.put("total",AlloMoney.cents(total));result.put("collected",AlloMoney.cents(total));result.put("order_count",eligible.size());
-        result.put("collected_note","按门店规则记账的已收金额，未按现金/银行卡核对");
+        result.put("tax",AlloMoney.cents(tax));result.put("total",AlloMoney.cents(total));result.put("order_count",eligible.size());
+        var payments=checkoutLedger.summary(store,date,date.equals(sales.today(store)));
+        result.put("payments",payments);
+        result.put("collected",AlloMoney.cents(((BigDecimal)payments.get("card_amount")).add((BigDecimal)payments.get("cash_amount"))));
+        result.put("collected_note","刷卡和现金按收款营业日合计，金额含税，小费在刷卡机核对。");
         result.put("dine_in",Map.of("count",dineCount,"total",AlloMoney.cents(dine)));
         result.put("takeout",Map.of("count",takeoutCount,"total",AlloMoney.cents(takeout)));result.put("uber_eats","未接入");
         result.put("adjustments", db.queryForList("""
@@ -116,13 +121,31 @@ public class AlloSalesReportService {
             default -> code;
         };
     }
+    private static String reportMoney(Map<?,?> fields,String key) {
+        return AlloMoney.cents(new BigDecimal(fields.get(key).toString())).toPlainString();
+    }
     @SuppressWarnings("unchecked")
     public static String render(Map<String,Object> d) {
         var b = new StringBuilder("Allo Nouilles\n");
         b.append(d.get("business_date")).append("\n--------------------------------\n");
         for(String[] field:new String[][]{{"Gross Sales","gross"},{"Discounts","discount"},{"Net Sales","net"},{"Taxes","tax"},{"Total incl. Tax","total"},{"Amount Collected","collected"}})
             b.append(field[0]).append(": $").append(d.get(field[1])).append("\n");
-        b.append("按门店规则记账，未按现金/银行卡核对\n");
+        if (d.get("payments") instanceof Map<?,?> p) {
+            b.append("Payment Summary / 收款汇总\n");
+            b.append("Card / 刷卡: ").append(p.get("card_count")).append(" / $").append(reportMoney(p,"card_amount")).append('\n');
+            b.append("Cash / 现金: ").append(p.get("cash_count")).append(" / $").append(reportMoney(p,"cash_amount")).append('\n');
+            for (String tender : List.of("card","cash")) {
+                if (p.get(tender+"_refund_count") instanceof Number count && count.longValue()>0)
+                    b.append(tender.equals("card") ? "Card refunds / 刷卡退款: " : "Cash refunds / 现金退款: ")
+                        .append(count).append(" / $").append(reportMoney(p,tender+"_refunded")).append('\n');
+            }
+            b.append("Coupon / 优惠: ").append(p.get("coupon_count")).append(" / $").append(reportMoney(p,"coupon_amount")).append('\n');
+            b.append("Zero / 零元结清: ").append(p.get("zero_count")).append('\n');
+            b.append("Pending / 待登记: ").append(((List<?>)p.get("pending")).size()).append(" / $").append(reportMoney(p,"pending_amount")).append('\n');
+            if (((Number)p.get("legacy_count")).longValue()>0)
+                b.append("历史未记录方式: ").append(p.get("legacy_count")).append(" / $").append(reportMoney(p,"legacy_amount")).append('\n');
+            b.append("收款含税 不含小费\n");
+        } else b.append("按门店规则记账，未按现金/银行卡核对\n");
         for(String channel:List.of("dine_in","takeout")){var c=(Map<String,Object>)d.get(channel);b.append(channel).append(": ").append(c.get("count")).append(" / $").append(c.get("total")).append("\n");}
         b.append("Uber Eats: 未接入\nVoided orders: ").append(d.get("voided_orders")).append("\n");
         b.append("Voided quantity: ").append(d.get("voided_quantity")).append("\nVoided gross: $").append(d.get("voided_gross")).append("\n");

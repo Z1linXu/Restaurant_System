@@ -154,8 +154,10 @@ export function OrdersPage() {
             </div>
           </Card>
           <OrderHistoryDetail
-            order={selectedOrder}
-            financialDetail={financialDetail}
+            order={selectedOrder?.id===selectedOrderId && selectedOrder.store_id===storeId ? selectedOrder : null}
+            financialDetail={financialDetail?.order.id===selectedOrderId && financialDetail.order.store_id===storeId ? financialDetail : null}
+            paymentStore={storeId}
+            onPayment={setFinancialDetail}
             loading={detailLoading}
             printOptions={printOptions}
             printJobs={printJobs}

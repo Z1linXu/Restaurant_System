@@ -208,7 +208,7 @@ export function AlloOrderActions({ store, id, onClose, onChanged }: {
         {detail && (
           <>
             <OrderAmounts amounts={detail.amounts} />
-            <p className="text-sm text-stone-600">按门店规则记账的已收金额，未按现金/银行卡核对</p>
+            {!detail.payment && <p className="text-sm text-stone-600">历史订单采用账面已收金额。</p>}
             {detail.order.discount_name && (
               <p className="mt-2 font-semibold">
                 {appliedCoupon ? 'Coupon' : '折扣'} · {detail.order.discount_name}
@@ -393,7 +393,7 @@ export function AlloOrderActions({ store, id, onClose, onChanged }: {
                 )}
               </>
             ) : <p className="my-4">此订单仅供查看。</p>}
-            {panel === 'menu' && !pending && <AlloOrderItems detail={detail} />}
+            {panel === 'menu' && !pending && <AlloOrderItems detail={detail} store={store} onPayment={d=>{setDetail(d);onChanged()}} />}
             {!!detail.adjustments.length && (
               <>
                 <h3 className="my-4 text-lg font-bold">调整记录</h3>

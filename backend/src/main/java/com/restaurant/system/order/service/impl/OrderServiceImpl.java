@@ -536,10 +536,12 @@ public class OrderServiceImpl implements OrderService {
         if (kitchenTasks.isEmpty()) {
             order.ready_at = now;
         }
-        if (alloSales != null && alloSales.enabled(order.store_id) && !order.kitchenMirror()
-                && order.external_source == null && Set.of("pickup", "takeout").contains(order.order_type)) {
-            order.status = ORDER_STATUS_COMPLETED;
-            order.completed_at = now;
+        if (alloSales != null && alloSales.enabled(order.store_id) && !order.kitchenMirror() && order.external_source == null) {
+            alloSales.trackCheckout(order.id);
+            if (Set.of("pickup", "takeout").contains(order.order_type)) {
+                order.status = ORDER_STATUS_COMPLETED;
+                order.completed_at = now;
+            }
         }
         order.updated_at = now;
         orderRepository.save(order);

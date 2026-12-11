@@ -16,6 +16,8 @@ import {
 interface OrderHistoryDetailProps {
   order: BackendOrderResponse | null
   financialDetail?: FinancialDetail | null
+  paymentStore?: number
+  onPayment?: (detail: FinancialDetail) => void
   loading: boolean
   printOptions: OrderPrintOption[]
   printJobs: PrintJobRecord[]
@@ -27,6 +29,8 @@ interface OrderHistoryDetailProps {
 export function OrderHistoryDetail({
   order,
   financialDetail,
+  paymentStore,
+  onPayment,
   loading,
   printOptions,
   printJobs,
@@ -55,7 +59,7 @@ export function OrderHistoryDetail({
       </div>
 
       <div className="mt-4 space-y-3">
-        {financialDetail ? <AlloOrderItems detail={financialDetail} /> : order.items.map((item) => (
+        {financialDetail ? <AlloOrderItems detail={financialDetail} store={paymentStore} onPayment={onPayment} /> : order.items.map((item) => (
           <div key={item.id} className="rounded-[18px] bg-stone-50 px-4 py-3">
             <div className="flex justify-between gap-4">
               <div>

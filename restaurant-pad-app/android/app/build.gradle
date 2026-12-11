@@ -22,8 +22,8 @@ android {
         allo {
             dimension "merchant"
             applicationId "com.allonouilles.pos"
-            versionCode 7
-            versionName "1.3.0"
+            versionCode 8
+            versionName "1.4.0"
             manifestPlaceholders = [padAppLabel: "Allô Nouilles POS"]
             buildConfigField "String", "FIXED_API_BASE_URL", '"https://pos.allonouilles.com"'
             testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
