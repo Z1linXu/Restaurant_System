@@ -19,8 +19,10 @@ public class AlloCheckoutLedger {
 
     public Map<String,Object> payment(long orderId) {
         var rows = db.queryForList("""
-            select method,received,payment_date,paid_at,actor_name,coupon_amount,coupon_name,version
-            from allo_checkouts where order_id=?
+            select method,received,payment_date,paid_at,actor_name,coupon_amount,coupon_name,version,
+                (select min(e.business_date) from allo_checkout_events e where e.order_id=c.order_id
+                    and e.action in ('SETTLE','BALANCE') and e.card_delta+e.cash_delta>0) as first_received_on
+            from allo_checkouts c where order_id=?
             """, orderId);
         return rows.isEmpty() ? null : rows.get(0);
     }
@@ -46,16 +48,30 @@ public class AlloCheckoutLedger {
 
     public Map<String,Object> summary(long store, LocalDate date, boolean carryOver) {
         var data = db.queryForMap("""
-            select count(*) filter(where c.method='CARD') as card_count,
-                   count(*) filter(where c.method='CASH') as cash_count,
-                   count(*) filter(where c.method='ZERO') as zero_count,
-                   count(*) filter(where c.coupon_name is not null) as coupon_count,
+            select count(*) filter(where c.coupon_name is not null) as coupon_count,
                    coalesce(sum(c.coupon_amount),0) as coupon_amount
             from allo_checkouts c join orders o on o.id=c.order_id where o.store_id=? and c.payment_date=?
             """,store,date);
         data.putAll(db.queryForMap("""
-            select coalesce(sum(e.card_delta),0) as card_amount,coalesce(sum(e.cash_delta),0) as cash_amount
-            from allo_checkout_events e join orders o on o.id=e.order_id where o.store_id=? and e.business_date=?
+            with order_day as (
+                select e.order_id, (array_agg(e.method order by e.id desc))[1] as final_method,
+                       bool_or(e.action='SETTLE' and e.method='ZERO') as zero_settled,
+                       bool_or(e.action in ('SETTLE','BALANCE') and e.card_delta+e.cash_delta>0) as collected,
+                       sum(e.card_delta) as card, sum(e.cash_delta) as cash,
+                       count(*) filter(where e.action='BALANCE' and e.card_delta<0) as card_refunds,
+                       count(*) filter(where e.action='BALANCE' and e.cash_delta<0) as cash_refunds,
+                       sum(-e.card_delta) filter(where e.action='BALANCE' and e.card_delta<0) as card_refunded,
+                       sum(-e.cash_delta) filter(where e.action='BALANCE' and e.cash_delta<0) as cash_refunded
+                from allo_checkout_events e join orders o on o.id=e.order_id
+                where o.store_id=? and e.business_date=? group by e.order_id
+            )
+            select count(*) filter(where collected and final_method='CARD') as card_count,
+                   count(*) filter(where collected and final_method='CASH') as cash_count,
+                   count(*) filter(where zero_settled) as zero_count,
+                   coalesce(sum(card),0) as card_amount, coalesce(sum(cash),0) as cash_amount,
+                   coalesce(sum(card_refunds),0) as card_refund_count, coalesce(sum(cash_refunds),0) as cash_refund_count,
+                   coalesce(sum(card_refunded),0) as card_refunded, coalesce(sum(cash_refunded),0) as cash_refunded
+            from order_day
             """,store,date));
         var outstanding = pending(store,false,date,carryOver);
         data.put("pending",outstanding);

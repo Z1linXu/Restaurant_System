@@ -94,7 +94,7 @@ public class AlloCheckoutService {
         if(req.expected_revision()!=revision(o) || req.payment_version()!=version) throw conflict("CHECKOUT_CHANGED");
         String name=actor.fullName()==null ? actor.username() : actor.fullName();
         var now=Instant.now();
-        var date=sales.today(store);
+        var date=sales.businessDayAt(store,now);
         var when=Timestamp.from(now);
         BigDecimal before=p==null ? BigDecimal.ZERO : (BigDecimal)p.get("received");
         String old=p==null ? null : (String)p.get("method");
@@ -117,7 +117,8 @@ public class AlloCheckoutService {
             if(old==null || req.coupon()!=null || req.remove_coupon() || !cashOrCard(req.method())) throw conflict("CHECKOUT_METHOD_INVALID");
             if(req.expected_total().compareTo(due(o))!=0) throw conflict("CHECKOUT_AMOUNT_CHANGED");
             if("CORRECT".equals(req.action())) {
-                if(!date.toString().equals(p.get("payment_date").toString()) || !cashOrCard(old) || old.equals(req.method()))
+                if(before.signum()==0 || !date.toString().equals(Objects.toString(p.get("first_received_on"),""))
+                    || !cashOrCard(old) || old.equals(req.method()))
                     throw conflict("CHECKOUT_CORRECTION_INVALID");
                 after=before;
             } else if("BALANCE".equals(req.action())) {

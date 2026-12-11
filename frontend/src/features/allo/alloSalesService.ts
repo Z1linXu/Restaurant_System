@@ -73,6 +73,7 @@ export interface Ledger {
 export interface FinancialDetail {
   order: {
     id: number
+    store_id?: number
     current_revision: number
     status: string
     order_notes: string | null
@@ -133,6 +134,8 @@ export interface CheckoutRequest {
 export interface PaymentSummary {
   card_count: number; card_amount: number
   cash_count: number; cash_amount: number
+  card_refund_count?:number; card_refunded?:number
+  cash_refund_count?:number; cash_refunded?:number
   zero_count: number; coupon_count: number; coupon_amount: number
   pending: Outstanding[]; pending_amount: number
   legacy_count: number; legacy_amount: number

@@ -54,8 +54,11 @@ public class AlloSalesService {
         if (!enabled(storeId)) throw new ResponseStatusException(HttpStatus.NOT_FOUND,"ALLO_SALES_NOT_ENABLED");
     }
     public LocalDate today(Long storeId) {
+        return businessDayAt(storeId,Instant.now());
+    }
+    LocalDate businessDayAt(Long storeId,Instant instant) {
         String zone = stores.findById(storeId).orElseThrow().timezone;
-        return LocalDate.now(ZoneId.of(zone == null ? "America/Toronto" : zone));
+        return instant.atZone(ZoneId.of(zone == null ? "America/Toronto" : zone)).toLocalDate();
     }
     public static LocalDate businessDate(Order o) { return o.submitted_at == null ? null : o.submitted_at.toLocalDate(); }
     public void recalculate(Order o, List<OrderItem> lines) {
@@ -168,8 +171,8 @@ public class AlloSalesService {
         var payment = checkoutLedger.payment(id);
         result.put("payment", payment);
         result.put("payment_history", payment != null && payment.get("method") != null ? checkoutLedger.history(id) : List.of());
-        result.put("can_correct_payment", payment != null && payment.get("payment_date") != null
-            && today(o.store_id).toString().equals(payment.get("payment_date").toString()));
+        result.put("can_correct_payment", payment != null && ((BigDecimal)payment.get("received")).signum()>0
+            && today(o.store_id).toString().equals(Objects.toString(payment.get("first_received_on"),"")));
         var amounts = cancelled ? AlloMoney.calculate(BigDecimal.ZERO, null, null, false) : AlloMoney.determined(o);
         var itemDiscount = cancelled ? AlloMoney.cents(null) : itemDiscountTotal(lines, byItem);
         if (payment != null) amounts = withReceived(amounts,payment);

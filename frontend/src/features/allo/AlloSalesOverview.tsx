@@ -148,6 +148,8 @@ function DailyOverview({ store, onHistory }: { store: number; onHistory: () => v
             <h2 className="text-xl font-black">Payment Summary / 收款汇总</h2>
             <p>Card / 刷卡 · {report.payments.card_count} 单 · {money(report.payments.card_amount)}</p>
             <p>Cash / 现金 · {report.payments.cash_count} 单 · {money(report.payments.cash_amount)}</p>
+            {!!report.payments.card_refund_count && <p>其中刷卡退款 · {report.payments.card_refund_count} 笔 · {money(report.payments.card_refunded ?? 0)}</p>}
+            {!!report.payments.cash_refund_count && <p>其中现金退款 · {report.payments.cash_refund_count} 笔 · {money(report.payments.cash_refunded ?? 0)}</p>}
             <p>Coupon / 优惠 · {report.payments.coupon_count} 单 · {money(report.payments.coupon_amount)}</p>
             <p>零元结清 · {report.payments.zero_count} 单</p>
             <p>待登记 · {report.payments.pending.length} 单 · {money(report.payments.pending_amount)}</p>

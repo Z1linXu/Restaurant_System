@@ -44,7 +44,7 @@ public class AlloSalesReportService {
         var result=new LinkedHashMap<String,Object>();result.put("store_id",store);result.put("business_date",date);
         result.put("timezone",stores.findById(store).orElseThrow().timezone);result.put("generated_at",Instant.now().toString());
         result.put("gross",AlloMoney.cents(gross));result.put("discount",AlloMoney.cents(discount));result.put("net",AlloMoney.cents(net));
-        result.put("tax",AlloMoney.cents(tax));result.put("total",AlloMoney.cents(total));result.put("collected",AlloMoney.cents(total));result.put("order_count",eligible.size());
+        result.put("tax",AlloMoney.cents(tax));result.put("total",AlloMoney.cents(total));result.put("order_count",eligible.size());
         var payments=checkoutLedger.summary(store,date,date.equals(sales.today(store)));
         result.put("payments",payments);
         result.put("collected",AlloMoney.cents(((BigDecimal)payments.get("card_amount")).add((BigDecimal)payments.get("cash_amount"))));
@@ -134,6 +134,11 @@ public class AlloSalesReportService {
             b.append("Payment Summary / 收款汇总\n");
             b.append("Card / 刷卡: ").append(p.get("card_count")).append(" / $").append(reportMoney(p,"card_amount")).append('\n');
             b.append("Cash / 现金: ").append(p.get("cash_count")).append(" / $").append(reportMoney(p,"cash_amount")).append('\n');
+            for (String tender : List.of("card","cash")) {
+                if (p.get(tender+"_refund_count") instanceof Number count && count.longValue()>0)
+                    b.append(tender.equals("card") ? "Card refunds / 刷卡退款: " : "Cash refunds / 现金退款: ")
+                        .append(count).append(" / $").append(reportMoney(p,tender+"_refunded")).append('\n');
+            }
             b.append("Coupon / 优惠: ").append(p.get("coupon_count")).append(" / $").append(reportMoney(p,"coupon_amount")).append('\n');
             b.append("Zero / 零元结清: ").append(p.get("zero_count")).append('\n');
             b.append("Pending / 待登记: ").append(((List<?>)p.get("pending")).size()).append(" / $").append(reportMoney(p,"pending_amount")).append('\n');

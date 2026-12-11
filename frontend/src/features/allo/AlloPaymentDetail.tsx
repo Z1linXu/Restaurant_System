@@ -1,4 +1,4 @@
-import {useRef, useState} from 'react'
+import {useLayoutEffect, useRef, useState} from 'react'
 import {useLocale} from '../../i18n/useLocale'
 import {money,notifySalesChanged,salesApi,type CheckoutRequest,type FinancialDetail,type Tender} from './alloSalesService'
 
@@ -7,7 +7,15 @@ export function AlloPaymentDetail({detail,store,onChanged}: {detail:FinancialDet
   const [error,setError]=useState('')
   const [busy,setBusy]=useState(false)
   const inFlight=useRef(false)
+  const scope=useRef(0)
   const intent=useRef<CheckoutRequest|null>(null)
+  useLayoutEffect(() => {
+    intent.current=null
+    inFlight.current=false
+    setBusy(false)
+    setError('')
+    return () => { scope.current++ }
+  },[store,detail.order.id])
   const payment=detail.payment
   if (!payment) return null
   const word=(zh:string,en:string,fr:string)=>label({zh,en,fr})
@@ -17,6 +25,7 @@ export function AlloPaymentDetail({detail,store,onChanged}: {detail:FinancialDet
   const time=(date:string)=>new Date(date).toLocaleString(locale,{timeZone:'America/Toronto'})
   async function change(action:'CORRECT'|'BALANCE',method:Tender) {
     if (!store || !onChanged || inFlight.current || !payment) return
+    const activeScope=scope.current
     inFlight.current=true;setBusy(true);setError('')
     const body:CheckoutRequest={request_key:crypto.randomUUID(),expected_revision:detail.order.current_revision??0,payment_version:payment.version,expected_total:detail.amounts.total,action,method}
     if (intent.current && intent.current.action===action && intent.current.method===method && intent.current.payment_version===payment.version && intent.current.expected_revision===body.expected_revision)
@@ -24,9 +33,11 @@ export function AlloPaymentDetail({detail,store,onChanged}: {detail:FinancialDet
     intent.current=body
     try {
       const result=await salesApi<FinancialDetail>(store,'/orders/'+detail.order.id+'/checkout',body)
-      intent.current=null;onChanged(result);notifySalesChanged()
-    } catch(e) {setError(String(e))}
-    finally {inFlight.current=false;setBusy(false)}
+      notifySalesChanged()
+      if(scope.current!==activeScope || result.order.id!==detail.order.id || result.order.store_id!==store) return
+      intent.current=null;onChanged(result)
+    } catch(e) {if(scope.current===activeScope) setError(String(e))}
+    finally {if(scope.current===activeScope){inFlight.current=false;setBusy(false)}}
   }
   const editable=!!store&&!!onChanged
   const other=payment.method==='CARD'?'CASH':'CARD'
