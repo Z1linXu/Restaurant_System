@@ -1,27 +1,27 @@
 schema_version: 1
-updated_at: 2026-12-03
+updated_at: 2026-12-11
 
 repository:
   ref: origin/main
   sha: 51e6b31d9174cbf2094ec2edb908816d51fed004
   sha_semantics: FRESH_REFERENCE_NOT_ALLO_RUNTIME_OR_IMPLEMENTATION_BASE
-  working_branch: codex/allo-promotions-20261203
+  working_branch: codex/allo-checkout-20261211
 
 phase:
   current: PHASE_6
-  package: ALLO_PROMOTIONS_20261203
-  status: DEPLOYED_APK_DOWNLOAD_VERIFIED_HARDWARE_ACCEPTANCE_PENDING
+  package: ALLO_CHECKOUT_20261211
+  status: EXACT_MERCHANT_BATCH_VERIFIED_AWAITING_PRODUCTION_GATE
   next_phase_authorized: false
-  authorization: OWNER_20261203_SEVEN_FEATURES_ISOLATED_QA_REVIEW_ALLO_ONLY_PRODUCTION_RELEASE
-  implementation_base_sha: 64421d9fdfc5b26257edc0e83e1fade1cd6f38c5
+  authorization: OWNER_20261211_CHECKOUT_PICKUP_TENDER_REPORTING_APK_ALLO_ONLY
+  implementation_base_sha: 3f89457265d51428aad8a34c91d37a81eb1b545a
   target: https://pos.allonouilles.com
   production_mutation_authorized: false
-  production_exact_batch_sha: 5aaaf981ef331aaa6ba6a4c29c393877f6a936dc
+  production_exact_batch_sha: 220ad78053049743fcfb56ff755e518949ecc794
   production_batch_review: AGENT6_REVIEW_AND_REREVIEW_PASS
   production_authorized_target_only: ALLO_43_166_242_250_STORE1_ORG1
   staging_mutation_authorized: false
   protected_printing_core_mutation_authorized: false
-  tracker: ../commercialization/merchants/allo-nouille/PROMOTIONS_RELEASE_20261203.md
+  tracker: ../commercialization/merchants/allo-nouille/CHECKOUT_RELEASE_20261211.md
 
 allo_production:
   canonical_url: https://pos.allonouilles.com
@@ -453,8 +453,8 @@ allo_android:
   native_connection_tests: PASS_MAIN_192_168_0_184_AND_GRAB_192_168_0_121_ZERO_BYTE_PROBE
 
 gate:
-  type: TECHNICAL
-  next_action: OWNER_PAD_INSTALL_AND_ONSITE_TICKET_ACCEPTANCE
+  type: TRUE_OWNER_GATE
+  next_action: ALLO_EXACT_CHECKOUT_BATCH_PRODUCTION_SWITCH
 
 authorization:
   dining_table_soft_delete: OWNER_20261024_ALL_STORE_IS_ACTIVE_SOFT_DELETE_ACTIVE_ORDER_GUARD_CACHE_AND_NEW_ORDER_BLOCK_IMPLEMENT_TEST_REVIEW_MERGE_STAGING_DIRECT_PRODUCTION_PRESERVE_HISTORY_AB_SPLIT_LABELS_PRINTING_AND_UBER_NO_REAL_TEST_ORDERS
@@ -483,7 +483,7 @@ authorization:
   staging: OWNER_AUTHORIZED_ENDPOINT_POLICY_TEST_REVIEW_MERGE_STAGING_CONFIG_AND_CONFIRMED_STORE18_BINDINGS_NO_PHYSICAL_PRINT
   staging_https_phase_1: OWNER_AUTHORIZED_INGRESS_TLS_FORWARDING_AGENT6_PR_MERGE_COMPLETE
   production: NONE
-  allo_production: COMPLETED_OWNER_20261203_ALLO_PROMOTIONS_V48_AND_APK_NO_STANDING_MUTATION_AUTHORITY
+  allo_production: OWNER_REQUESTED_CONDITIONAL_RELEASE_FINAL_EXACT_CHECKOUT_BATCH_PRESENTED
 
 stop:
-  marker: ALLO_PROMOTIONS_DEPLOYED_APK_VERIFIED
+  marker: ALLO_CHECKOUT_EXACT_BATCH_READY
