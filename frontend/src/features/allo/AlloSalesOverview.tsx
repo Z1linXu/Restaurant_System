@@ -3,6 +3,7 @@ import { useCurrentStore } from '../store/useStoreContext'
 import { salesApi, money, type Overview } from './alloSalesService'
 import { AdjustmentHistory } from './AlloOrderDetails'
 import { AlloRecentOrders } from './AlloRecentOrders'
+import { AlloCheckout, pendingTarget, type CheckoutTarget } from './AlloCheckout'
 import { followReprint, printResultMessage } from '../../services/manualReprintService'
 import type { PrintJobRecord } from '../../services/printingAdminService'
 
@@ -12,7 +13,7 @@ const labels = {
   net: 'Net Sales / 税前净销售额',
   tax: 'Taxes / 税',
   total: 'Total Sales incl. Tax / 含税销售额',
-  collected: 'Amount Collected / 账面已收',
+  collected: 'Amount Collected / 登记实收',
 } as const
 const secondary = 'min-h-12 rounded-xl border bg-white px-4 py-3 font-bold disabled:opacity-50'
 const primary = 'min-h-12 rounded-xl bg-red-800 px-4 py-3 font-bold text-white disabled:opacity-50'
@@ -31,6 +32,7 @@ function DailyOverview({ store, onHistory }: { store: number; onHistory: () => v
   const [snapshot, setSnapshot] = useState<Overview | null>(null)
   const [error, setError] = useState('')
   const [status, setStatus] = useState('')
+  const [checkout,setCheckout]=useState<CheckoutTarget|null>(null)
   const [busy, setBusy] = useState(false)
   const key = useRef<string | null>(null)
   const inFlight = useRef(false)
@@ -142,6 +144,17 @@ function DailyOverview({ store, onHistory }: { store: number; onHistory: () => v
             ))}
           </div>
           <p>{report.collected_note}</p>
+          {report.payments && <div className="space-y-2 rounded-2xl bg-white p-5">
+            <h2 className="text-xl font-black">Payment Summary / 收款汇总</h2>
+            <p>Card / 刷卡 · {report.payments.card_count} 单 · {money(report.payments.card_amount)}</p>
+            <p>Cash / 现金 · {report.payments.cash_count} 单 · {money(report.payments.cash_amount)}</p>
+            <p>Coupon / 优惠 · {report.payments.coupon_count} 单 · {money(report.payments.coupon_amount)}</p>
+            <p>零元结清 · {report.payments.zero_count} 单</p>
+            <p>待登记 · {report.payments.pending.length} 单 · {money(report.payments.pending_amount)}</p>
+            {!snapshot && report.payments.pending.map(row=><button key={row.id} className={secondary} onClick={()=>setCheckout(pendingTarget(row))}>
+              {pendingTarget(row).label} · {money(row.total_amount)} · 收款</button>)}
+            {report.payments.legacy_count>0 && <p>历史未记录收款方式 · {report.payments.legacy_count} 单 · {money(report.payments.legacy_amount)}</p>}
+          </div>}
           <p>{report.business_date}</p>
           <div className="flex flex-wrap gap-5 rounded-2xl bg-white p-5">
             <p>Dine-in / 堂食：{report.dine_in.count} 单 · {money(report.dine_in.total)}</p>
@@ -162,6 +175,7 @@ function DailyOverview({ store, onHistory }: { store: number; onHistory: () => v
           )}
         </>
       )}
+      {checkout && <AlloCheckout key={checkout.id} store={store} target={checkout} onClose={()=>setCheckout(null)} onPaid={()=>{setCheckout(null);void load()}}/>}
     </section>
   )
 }

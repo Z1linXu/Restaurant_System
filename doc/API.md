@@ -2507,3 +2507,14 @@ new selections have no required/default spice, while old order/print snapshots s
   ordinary Store-owned drink items. The old D2 remains in historic snapshots.
   An outdated selection that conflicts with current catalog validation retains
   its local draft for review. The new bundled interface requires Allô APK 1.3.0.
+
+### Allô frontdesk checkout (V49)
+
+Allô API paths below use `/api/v1/allo/stores/{storeId}/sales`. In-store submission creates a pending checkout in the order transaction. Direct pickup submission still sends its original kitchen work. Existing historical completed orders have no fabricated tender. Old clients can finish a newly tracked dine-in order and staff can register its tender from the Sales Overview pending list.
+
+- `GET /pending-takeouts` lists uncollected completed pickups across business dates.
+- `GET /orders/{id}` includes payment, payment history and same-day correction eligibility. For a tracked order the collected amount is the amount actually registered.
+- `POST /orders/{id}/checkout/preview` accepts expected_revision and optionally coupon {id, revision} or remove_coupon. It returns the authoritative total, tax, order_discount and discount_name without writing.
+- `POST /orders/{id}/checkout` accepts action SETTLE, CORRECT or BALANCE, method CARD, CASH or ZERO, request_key, expected_revision, payment_version, expected_total and the same optional coupon selection for SETTLE. Repeat the original body/key after an uncertain result. A different key for an already settled order or stale amount/revision conflicts. Cash and card register only the tax-inclusive meal. ZERO requires an exact zero balance. The order lock covers coupon, money, finish and event writes in the same transaction. Settling a completed pickup never dispatches another production task or ticket.
+- CORRECT moves a registered payment between Cash and Card on its Store-local payment date and retains the original event. BALANCE registers the amount actually returned or collected after an order adjustment. Original sales dates and actual payment dates are distinct. Frozen reports retain their original text.
+- Overview, report snapshots and frontdesk report print include card/cash counts and net registered amounts, coupon count/amount, zero-value completions, pending amounts and previously unclassified history.

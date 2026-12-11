@@ -9985,3 +9985,9 @@ leaves standard menu cache hashing intact. The same article and preparation
 data feed GRAB and any enabled mirrored HOT KITCHEN assignment. Current receipts
 show package headers, BOGO and any item discount. Original frozen tickets keep
 their existing reprint path. See [API contract](doc/API.md#allô-promotions-and-fixed-price-combos-v46v48).
+
+## Allô frontdesk checkout
+
+Allô staff open Finish on the table or choose an outstanding pickup on the frontdesk board. They register cash or card for the tax-inclusive balance. Existing Order coupons are available at checkout. A full discount settles immediately. A completed takeout stays available for collection across dates. POS records the actual collection date in the Store's timezone, and card-terminal tips stay with the terminal. Checkout does not send a second kitchen order.
+
+The Order detail exposes recorded tender, operator, same-day correction and actual refunds or additional collections. Payment events drive the Sales Overview and its frozen printed snapshot. [Checkout API contract](doc/API.md#allô-frontdesk-checkout-v49).

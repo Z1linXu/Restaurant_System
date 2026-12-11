@@ -103,7 +103,7 @@ export function AlloRecentOrders({ store, onBack }: { store: number; onBack: () 
             {!detail && !detailError && <p>正在加载详情…</p>}
             {detail && detail.order.id === selected.id && (
               <>
-                <AlloOrderItems detail={detail} />
+                <AlloOrderItems detail={detail} store={store} onPayment={setDetail} />
                 <OrderAmounts amounts={detail.amounts} />
                 {!!detail.adjustments.length && (
                   <>

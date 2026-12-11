@@ -88,6 +88,54 @@ export interface FinancialDetail {
   business_date: string
   adjustments: Ledger[]
   printing_notice: string
+  payment?: CheckoutPayment | null
+  payment_history?: PaymentEvent[]
+  can_correct_payment?: boolean
+}
+
+export type Tender = 'CARD' | 'CASH' | 'ZERO'
+export interface CheckoutPayment {
+  method: Tender | null
+  received: number
+  payment_date: string | null
+  paid_at: string | null
+  actor_name: string | null
+  version: number
+  coupon_amount: number
+  coupon_name: string | null
+}
+export interface PaymentEvent {
+  action: 'SETTLE' | 'CORRECT' | 'BALANCE'
+  method: Tender
+  recorded_at: string
+  actor_name: string
+  card_delta: number
+  cash_delta: number
+}
+export interface Outstanding {
+  id: number
+  order_type: string
+  pickup_no: string | null
+  table_no: string | null
+  total_amount: number
+  submitted_at: string
+}
+export interface CheckoutRequest {
+  request_key: string
+  expected_revision: number
+  payment_version: number
+  action: 'SETTLE' | 'CORRECT' | 'BALANCE'
+  method: Tender
+  expected_total: number
+  coupon?: {id: number; revision: number}
+  remove_coupon?: boolean
+}
+export interface PaymentSummary {
+  card_count: number; card_amount: number
+  cash_count: number; cash_amount: number
+  zero_count: number; coupon_count: number; coupon_amount: number
+  pending: Outstanding[]; pending_amount: number
+  legacy_count: number; legacy_amount: number
 }
 
 export interface Adjustment {
@@ -130,6 +178,7 @@ export interface Preset {
 export type PresetDraft = Omit<Preset, 'id' | 'revision'> & Partial<Pick<Preset, 'id' | 'revision'>>
 
 export interface Overview extends Amounts {
+  payments?: PaymentSummary
   business_date: string
   report_id?: string
   rendered_text?: string

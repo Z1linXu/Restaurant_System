@@ -17,6 +17,8 @@ import {
 import { FrontdeskTopNav } from '../frontdesk/components/FrontdeskTopNav'
 import { PrintWorkerHealthBanner } from '../frontdesk/components/PrintWorkerHealthBanner'
 import { OrderingPage } from '../ordering/OrderingPage'
+import { AlloCheckout, PendingTakeouts, type CheckoutTarget } from '../allo/AlloCheckout'
+import { money } from '../allo/alloSalesService'
 import { TemplatePrintDiagnosticsPanel } from '../owner-admin/TemplatePrintDiagnosticsPanel'
 import {
   completeOrder,
@@ -165,7 +167,10 @@ interface DineInPageProps {
 export function DineInPage({ routePath, routeSearch }: DineInPageProps) {
   const reprintFollow = useRef<(() => void) | null>(null)
   const { t } = useLocale()
-  const { storeId, organizationId, presentation } = useCurrentStore()
+  const { storeId, storeCode, organizationId, presentation } = useCurrentStore()
+  const isAllo = storeCode === 'ALLO_NOUILLES_TEST'
+  const [checkout, setCheckout] = useState<(CheckoutTarget & {store: number}) | null>(null)
+  const selectCheckout = (target: CheckoutTarget) => setCheckout({...target,store:storeId})
   useEffect(() => () => reprintFollow.current?.(), [storeId])
   const { user } = useAuth()
   const isIpadLandscape = useIpadLandscape()
@@ -446,6 +451,10 @@ export function DineInPage({ routePath, routeSearch }: DineInPageProps) {
       return
     }
 
+    if (isAllo) {
+      selectCheckout({id: slot.orderDbId, label: slot.displayLabel ?? formatLabel(slot.label), pickup:false})
+      return
+    }
     const confirmed = window.confirm(
       t('order.finishConfirm'),
     )
@@ -576,6 +585,8 @@ export function DineInPage({ routePath, routeSearch }: DineInPageProps) {
           void refreshFromBackend()
         }}
         onOrderSubmitted={(slotLabel, _tableLabel, orderId, updateBatchId) => {
+          if (isAllo && activeOrderingContext.orderType === 'pickup' && !updateBatchId)
+            selectCheckout({id:orderId, label:activeOrderingContext.pickupLabel ?? slotLabel,pickup:true})
           setSubmissionMessage(
             activeOrderingContext.orderType === 'pickup'
               ? t('order.takeoutConfirmedFor', { name: activeOrderingContext.pickupLabel ?? slotLabel })
@@ -603,6 +614,7 @@ export function DineInPage({ routePath, routeSearch }: DineInPageProps) {
               compact={workstationCompact}
             />
 
+            {isAllo && <PendingTakeouts key={storeId} store={storeId} onSelect={selectCheckout} />}
             {submissionMessage ? (
               <div className={`rounded-[20px] bg-[rgba(97,0,0,0.08)] font-semibold text-[var(--primary)] ${workstationCompact ? 'px-4 py-2.5 text-[0.95rem]' : 'px-5 py-4 text-base'}`}>
                 {submissionMessage}
@@ -665,6 +677,7 @@ export function DineInPage({ routePath, routeSearch }: DineInPageProps) {
               />
               <PrintWorkerHealthBanner />
 
+              {isAllo && <PendingTakeouts key={storeId} store={storeId} onSelect={selectCheckout} />}
               {submissionMessage ? (
                 <div className="rounded-[24px] bg-[rgba(97,0,0,0.08)] px-5 py-4 text-base font-semibold text-[var(--primary)]">
                   {submissionMessage}
@@ -706,6 +719,13 @@ export function DineInPage({ routePath, routeSearch }: DineInPageProps) {
           </div>
         </div>
       )}
+      {isAllo && checkout?.store === storeId && <AlloCheckout key={storeId+':'+checkout.id} store={storeId} target={checkout}
+        onClose={()=>setCheckout(null)} onPaid={result=>{
+          setCheckout(null)
+          setSubmissionMessage(t('order.completedFor',{name:checkout.label})+' · '+money(result.payment?.received))
+          void finalizeTerminalOrder(result.order.id,result.order.status)
+          void refreshFromBackend({force:true})
+        }}/>}
       {printTarget ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(25,20,18,0.36)] p-4" onClick={() => { printOptionsRequestIdRef.current += 1; setPrintTarget(null) }}>
           <div className="w-full max-w-md rounded-[28px] bg-white p-5 shadow-2xl" onClick={(event) => event.stopPropagation()}>

@@ -156,6 +156,8 @@ export function OrdersPage() {
           <OrderHistoryDetail
             order={selectedOrder}
             financialDetail={financialDetail}
+            paymentStore={storeId}
+            onPayment={setFinancialDetail}
             loading={detailLoading}
             printOptions={printOptions}
             printJobs={printJobs}

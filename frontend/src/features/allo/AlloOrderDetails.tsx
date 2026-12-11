@@ -1,5 +1,6 @@
 import { useLocale } from '../../i18n/useLocale'
 import { withMenuCode } from '../../utils/menuCode'
+import { AlloPaymentDetail } from './AlloPaymentDetail'
 import { actionLabel, money, type Amounts, type FinancialDetail, type FinancialItem, type Ledger } from './alloSalesService'
 
 const amountLabels: Record<keyof Amounts, string> = {
@@ -120,7 +121,7 @@ function FinancialItemRow({ item }: { item: FinancialItem }) {
   )
 }
 
-export function AlloOrderItems({ detail }: { detail: FinancialDetail }) {
+export function AlloOrderItems({ detail, store, onPayment }: { detail: FinancialDetail; store?: number; onPayment?: (d:FinancialDetail)=>void }) {
   const { label } = useLocale()
   const comboGroups = new Map<string, FinancialItem[]>()
   const sections: FinancialItem[][] = []
@@ -142,6 +143,7 @@ export function AlloOrderItems({ detail }: { detail: FinancialDetail }) {
 
   return (
     <div className="space-y-3">
+      <AlloPaymentDetail detail={detail} store={store} onChanged={onPayment} />
       {sections.map(items => {
         const first = items[0]
         const combo = first.fixed_combo

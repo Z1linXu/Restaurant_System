@@ -34,6 +34,10 @@ public class AlloSalesService {
     private com.restaurant.system.analytics.service.AnalyticsAggregationService analytics;
     @jakarta.persistence.PersistenceContext
     private jakarta.persistence.EntityManager entityManager;
+    @org.springframework.beans.factory.annotation.Autowired
+    private AlloCheckoutLedger checkoutLedger;
+
+    public void trackCheckout(Long orderId) { checkoutLedger.track(orderId); }
     private final OrderRepository orders;
     private final OrderItemRepository items;
     private final OrderItemOptionRepository options;
@@ -161,8 +165,14 @@ public class AlloSalesService {
         boolean cancelled = "cancelled".equals(o.status);
         Map<String,Object> result=new LinkedHashMap<>();
         result.put("order", o);
+        var payment = checkoutLedger.payment(id);
+        result.put("payment", payment);
+        result.put("payment_history", payment != null && payment.get("method") != null ? checkoutLedger.history(id) : List.of());
+        result.put("can_correct_payment", payment != null && payment.get("payment_date") != null
+            && today(o.store_id).toString().equals(payment.get("payment_date").toString()));
         var amounts = cancelled ? AlloMoney.calculate(BigDecimal.ZERO, null, null, false) : AlloMoney.determined(o);
         var itemDiscount = cancelled ? AlloMoney.cents(null) : itemDiscountTotal(lines, byItem);
+        if (payment != null) amounts = withReceived(amounts,payment);
         result.put("amounts", amounts);
         result.put("item_discount_amount", itemDiscount);
         result.put("order_discount_amount", amounts.discount().subtract(itemDiscount));
@@ -181,11 +191,16 @@ public class AlloSalesService {
     }
     @Transactional
     public Map<String,Object> adjust(Long id, Adjustment r, Long actorId, String actorName) {
-        return adjustPlan(id,r,actorId,actorName,false);
+        return adjustPlan(id,r,actorId,actorName,false,false);
     }
     @Transactional(readOnly=true)
-    public Map<String,Object> preview(Long id,Adjustment r) {return adjustPlan(id,r,0L,"preview",true);}
-    private Map<String,Object> adjustPlan(Long id,Adjustment r,Long actorId,String actorName,boolean preview) {
+    public Map<String,Object> preview(Long id,Adjustment r) {return adjustPlan(id,r,0L,"preview",true,false);}
+    // Called inside an eligible, locked checkout. An uncollected pickup can be paid on a later date.
+    Map<String,Object> checkoutCoupon(Long id, Adjustment r, Long actor, String name, boolean preview) {
+        if (!Set.of("APPLY_COUPON","REMOVE_COUPON").contains(r.action())) throw conflict("CHECKOUT_COUPON_INVALID");
+        return adjustPlan(id,r,actor,name,preview,true);
+    }
+    private Map<String,Object> adjustPlan(Long id,Adjustment r,Long actorId,String actorName,boolean preview,boolean checkout) {
         if (r == null || r.request_key()==null || !r.request_key().matches("[A-Za-z0-9_-]{16,100}")
             || r.expected_revision()==null || r.reason()!=null && r.reason().length()>500)
             throw new BusinessException("ADJUSTMENT_REQUEST_INVALID");
@@ -198,10 +213,11 @@ public class AlloSalesService {
             if(!hash.equals(replay.get(0).get("request_hash").toString().trim()))throw conflict("IDEMPOTENCY_CONFLICT");
             return detail(id);
         }
-        if (!today(o.store_id).equals(businessDate(o)) || o.kitchenMirror() || o.external_source!=null
+        if ((!checkout && !today(o.store_id).equals(businessDate(o))) || o.kitchenMirror() || o.external_source!=null
             || Set.of("draft","cancelled").contains(o.status)) throw conflict("CURRENT_BUSINESS_DAY_ORDER_REQUIRED");
         if(!Objects.equals(o.current_revision == null ? 0 : o.current_revision,r.expected_revision()))throw conflict("ORDER_REVISION_STALE");
-        var before = AlloMoney.determined(o);
+        var payment = checkoutLedger.payment(id);
+        var before = withReceived(AlloMoney.determined(o),payment);
         List<OrderItem> lines = items.findAllByOrderId(id);
         List<OrderItemOption> choices = loadOptions(lines);
         if (preview) {
@@ -267,7 +283,7 @@ public class AlloSalesService {
         else throw new BusinessException("ADJUSTMENT_ACTION_INVALID");
         recalculate(o, lines, byItem);
         o.current_revision=(o.current_revision==null?0:o.current_revision)+1;o.updated_at=LocalDateTime.now();
-        var after=AlloMoney.determined(o);
+        var after=withReceived(AlloMoney.determined(o),payment);
         var itemDiscountAfter = itemDiscountTotal(lines, byItem);
         if (preview) return Map.of("before", before, "after", after, "items", changes,
             "item_discount_before", itemDiscountBefore, "item_discount_after", itemDiscountAfter,
@@ -287,8 +303,12 @@ public class AlloSalesService {
         // Original operational tasks remain the original production instruction; no cancellation notice or stock replay.
         return detail(id);
     }
+    private static AlloMoney.Amounts withReceived(AlloMoney.Amounts m,Map<String,Object> payment) {
+        if (payment == null) return m;
+        return new AlloMoney.Amounts(m.gross(),m.discount(),m.net(),m.tax(),m.total(),(BigDecimal)payment.get("received"));
+    }
     private Map<String,Object> financialSnapshot(Order o, BigDecimal itemDiscount) {
-        var m=AlloMoney.determined(o);var snapshot=new LinkedHashMap<String,Object>();
+        var m=withReceived(AlloMoney.determined(o),checkoutLedger.payment(o.id));var snapshot=new LinkedHashMap<String,Object>();
         snapshot.put("gross",m.gross());snapshot.put("discount",m.discount());snapshot.put("net",m.net());snapshot.put("tax",m.tax());snapshot.put("total",m.total());snapshot.put("collected",m.collected());
         var rule=new LinkedHashMap<String,Object>();rule.put("type",o.discount_type);rule.put("value",o.discount_value);rule.put("name",o.discount_name);
         rule.put("coupon_id", o.discount_coupon_id);
