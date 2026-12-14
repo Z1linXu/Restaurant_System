@@ -2133,8 +2133,16 @@ ACCEPTED and `orders.release` enter the same fresh Store-bound mapping/kitchen g
 No release webhook is fabricated by polling. Scheduled notices remain held until
 regular notification/release. DENIED/CANCELED stop without printing; FINISHED or
 UNKNOWN without kitchen dispatch requires review. Cancel/edit flags remain monotonic.
+For Kitchen Mirror only, an item or modifier `fulfillment_action` represents a
+preference handled on the Uber tablet. The snapshot can retain the diagnostic
+`FULFILLMENT_ACTION_REQUIRES_REVIEW` in `items[].issues`. It does not produce a
+mapping error or warning in new Mirror orders or mapping previews. The original
+selection enters kitchen dispatch. Nonempty `cart.fulfillment_issues` and
+structured `special_requests` still block dispatch. ORDER_MANAGER remains strict.
 Structural/scope validation failure -> RELEASED_MAPPING_REQUIRED with no scheduled retries; an explicit
-mapping update schedules one fresh GET. Duplicate triggers cannot duplicate the
+mapping update schedules one fresh GET. An already parked order with the legacy
+preference error stays held on ACCEPTED even after that refresh or a late
+release. Duplicate triggers cannot duplicate the
 local order, tasks, inventory or initial module jobs.
 
 `PUT .../mappings` adds `mappingAction` (`MAP` default or explicit `NO_OP`),

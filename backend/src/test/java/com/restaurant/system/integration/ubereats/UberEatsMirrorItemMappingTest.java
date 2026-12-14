@@ -63,6 +63,27 @@ class UberEatsMirrorItemMappingTest {
         return new UberOrderSnapshot("fixture-order",store.uberStoreId,"FIX","ACCEPTED","","","DELIVERY_BY_UBER","","","",List.of(root),List.of());
     }
     UberEatsMenuMappingService.Result map(List<UberOrderSnapshot.Item> mods) {return service.mapMirror(store,snapshot(mods));}
+    @Test void mirrorUsesOriginalComboAndOptionsEvenWithOutOfStockPreferences() {
+        var original = snapshot(selected());
+        var root = original.items().get(0);
+        var mods = selected();
+        var size = mods.get(0);
+        var preference = List.of("FULFILLMENT_ACTION_REQUIRES_REVIEW");
+        mods.set(0, new UberOrderSnapshot.Item(size.id(), size.external_data(), size.title(),
+                size.quantity(), false, "", List.of(), preference));
+        var withPreference = new UberOrderSnapshot.Item(root.id(), "", root.title(), 1, false,
+                "", mods, preference);
+        var source = new UberOrderSnapshot("fixture-order", store.uberStoreId, "FIX", "ACCEPTED",
+                "", "", "DELIVERY_BY_UBER", "", "", "", List.of(withPreference), List.of());
+        var result = service.mapMirror(store, source);
+        assertThat(result.errors()).isEmpty();
+        assertThat(result.warnings()).isEmpty();
+        assertThat(result.request()).usingRecursiveComparison()
+                .isEqualTo(service.mapMirror(store, original).request());
+        assertThat(service.map(store, source).errors())
+                .anyMatch(error -> error.contains("FULFILLMENT_ACTION_REQUIRES_REVIEW"));
+    }
+
     @Test void absentSoupInjectsCanonicalSnapshotOnceAndRepeatedPreviewIsIdempotent() {
         var source=selected();
         for(int n=0;n<2;n++) {

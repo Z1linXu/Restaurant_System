@@ -9588,6 +9588,13 @@ through the existing OrderService, kitchen/production/inventory and unique dispa
 receipts. Legacy ORDER_MANAGER remains supported. Cancel/edit events retain
 historical tasks/jobs and require operator review.
 
+Kitchen Mirror uses the ordered items, quantities, modifiers and notes when a
+line carries an out-of-stock preference (`fulfillment_action`). Staff handle
+substitutions on the Uber tablet. The preference cannot add, remove or replace
+a kitchen line. Actual cart fulfillment issues and structured special requests
+still require review. Orders already held under the old preference rule stay
+parked through delayed releases and Store-wide mapping refreshes.
+
 `financial_mode=EXTERNAL_PLATFORM` isolates kitchen orders from cashier actions
 and in-store revenue aggregation. Local monetary columns are zero; actual Uber
 `payment.charges` is retained in integration JSON plus minor-unit amount fields.
