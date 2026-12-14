@@ -71,7 +71,7 @@ public class UberEatsMenuMappingService {
             errors.add("CATALOG_STORE_MISMATCH");
         List<UberEatsMenuMapping> rules = mappings.findAllByStoreMappingIdOrderByIdAsc(store.id);
         for (UberOrderSnapshot.Item source : snapshot.items()) {
-            addTreeIssues(errors, source);
+            addTreeIssues(errors, source, mirror);
             var rule = resolve(rules, "ITEM", "", source);
             var configuredDefault = mirror ? itemDefaults.forRoot(store, source.id())
                     : Optional.<UberEatsMirrorItemDefaults.Rule>empty();
@@ -254,7 +254,7 @@ public class UberEatsMenuMappingService {
             List<String> errors,
             Set<Long> selected, boolean mirror, List<ExternalKitchenSnapshot.Modifier> raw,
             List<String> warnings, List<ExternalKitchenSnapshot.Context> parentContext, String orderNote) {
-        addIssues(errors, source);
+        // The whole tree was checked before mapping. Strict option probes only resolve identities.
         if (mirror) {
             List<String> probeErrors = new ArrayList<>();
             CreateOrderItemRequest probe = new CreateOrderItemRequest();
@@ -346,9 +346,13 @@ public class UberEatsMenuMappingService {
                     selected, mirror, raw, warnings, List.copyOf(childContext), orderNote);
     }
 
-    private void addTreeIssues(List<String> errors, UberOrderSnapshot.Item source) {
-        addIssues(errors, source);
-        source.modifiers().forEach(m -> addTreeIssues(errors, m));
+    private void addTreeIssues(List<String> errors, UberOrderSnapshot.Item source, boolean mirror) {
+        for (String issue : source.issues()) {
+            // The Uber Pad handles out-of-stock preferences. Actual cart issues still block dispatch.
+            if (mirror && UberOrderSnapshot.Item.FULFILLMENT_ACTION_REQUIRES_REVIEW.equals(issue)) continue;
+            errors.add(label(source) + ": " + issue);
+        }
+        source.modifiers().forEach(m -> addTreeIssues(errors, m, mirror));
     }
 
     private CreateOrderItemRequest rawLine(UberOrderSnapshot.Item source, String orderNotes) {
@@ -573,10 +577,6 @@ public class UberEatsMenuMappingService {
     private boolean stableItemMatch(
             MenuCatalogResponse.ItemResponse i, UberOrderSnapshot.Item source) {
         return !source.external_data().isBlank() && source.external_data().equals(i.sku);
-    }
-
-    private void addIssues(List<String> errors, UberOrderSnapshot.Item item) {
-        item.issues().forEach(issue -> errors.add(label(item) + ": " + issue));
     }
 
     private String label(UberOrderSnapshot.Item item) {

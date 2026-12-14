@@ -1923,6 +1923,108 @@ class UberEatsPostgresIntegrationTest {
     }
 
     @Test
+    void mirrorPrintsOriginalOrderOnceWhenItemsAndOptionsHaveOutOfStockPreferences() {
+        mirrorMode();
+        var data = payload(UUID.randomUUID().toString());
+        var line = (ObjectNode) data.at("/cart/items/0");
+        line.put("quantity", 2).put("special_instructions", "Pack separately");
+        var original = mapping.mapMirror(binding, normalizer.normalize(data));
+        line.putObject("fulfillment_action").put("fulfillment_action_type", "SUBSTITUTE_ME")
+                .putArray("item_substitutes").addObject().put("title", "Unordered replacement");
+        ((ObjectNode) line.at("/selected_modifier_groups/0/selected_items/1"))
+                .put("fulfillment_action", "REMOVE_ITEM");
+        var preview = mapping.mapMirror(binding, normalizer.normalize(data));
+        assertThat(preview.errors()).isEmpty();
+        assertThat(preview.warnings()).isEmpty();
+        assertThat(preview.request()).usingRecursiveComparison().isEqualTo(original.request());
+
+        var pending = notify(data);
+        assertThat(pending.status).isEqualTo("WAITING_FOR_ACCEPTANCE");
+        assertThat(pending.localOrderId).isNull();
+        data.put("current_state", "ACCEPTED");
+        due(pending.id);
+        imports.recover();
+        var accepted = row(pending.uberOrderId);
+        assertThat(accepted.status).isEqualTo("RELEASED_TO_KITCHEN");
+        assertThat(accepted.mappingStatus).isEqualTo("MAPPED");
+        assertThat(accepted.mappingError).isNull();
+        var local = accepted.localOrderId;
+        assertThat(release(data).localOrderId).isEqualTo(local);
+        assertThat(count("orders", "store_id", store)).isOne();
+        var lines = items.findAllByOrderId(local);
+        assertThat(lines).singleElement().satisfies(i -> {
+            assertThat(i.menu_item_id).isEqualTo(item);
+            assertThat(i.quantity).isEqualTo(2);
+        });
+        assertThat(options.findAllByOrderItemIds(List.of(lines.get(0).id)))
+                .extracting(o -> o.option_code_snapshot)
+                .containsExactlyInAnyOrder("size_large", "fried_egg", "remove_cilantro");
+        dispatch(local);
+        dispatch(local);
+        var tickets = jobs.findAllByStoreIdAndOrderId(store, local);
+        assertThat(tickets).extracting(j -> j.module_code).containsExactlyInAnyOrder("GRAB", "HOT_KITCHEN");
+        assertThat(tickets).allSatisfy(j -> assertThat(j.rendered_text_snapshot)
+                .contains("Pack separately")
+                .doesNotContain("Unordered replacement", "SUBSTITUTE_ME", "REMOVE_ITEM", "FULFILLMENT_ACTION"));
+        verify(client, never()).accept(anyString(), anyString());
+        verify(client, never()).deny(anyString(), anyString());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"fulfillment_issues", "special_requests", "quantity"})
+    void mirrorPreferenceDoesNotBypassOtherHolds(String issue) {
+        mirrorMode();
+        var data = payload(UUID.randomUUID().toString());
+        var line = (ObjectNode) data.at("/cart/items/0");
+        line.putObject("fulfillment_action").put("fulfillment_action_type", "CANCEL");
+        switch (issue) {
+            case "fulfillment_issues" -> data.withObject("/cart").putArray(issue).addObject()
+                    .put("fulfillment_issue_type", "OUT_OF_ITEM");
+            case "special_requests" -> line.putArray(issue).addObject().putObject("allergy")
+                    .putArray("allergens_to_exclude").add("peanuts");
+            case "quantity" -> line.put("quantity", 0);
+            default -> throw new AssertionError(issue);
+        }
+        var held = release(data);
+        assertThat(held.status).isEqualTo("RELEASED_MAPPING_REQUIRED");
+        assertThat(held.mappingError).doesNotContain("FULFILLMENT_ACTION_REQUIRES_REVIEW");
+        assertThat(held.localOrderId).isNull();
+        assertThat(held.nextAttemptAt).isNull();
+        assertThat(count("order_dispatch_outbox", "store_id", store)).isZero();
+        assertThat(count("print_jobs", "store_id", store)).isZero();
+    }
+
+    @Test
+    void delayedReleaseDoesNotPrintAnOrderHeldUnderTheOldPreferenceRule() {
+        mirrorMode();
+        var data = payload(UUID.randomUUID().toString()).put("current_state", "ACCEPTED");
+        ((ObjectNode) data.at("/cart/items/0")).put("fulfillment_action", "REPLACE_FOR_ME");
+        var prior = notify(data);
+        // Recreate the parked checkpoint left by the old mapper, before any local order exists.
+        prior.status = "RELEASED_MAPPING_REQUIRED";
+        prior.mappingStatus = "MAPPING_REQUIRED";
+        prior.mappingError = tx.encode(List.of("Traditional Beef Noodle [uber-noodle]: FULFILLMENT_ACTION_REQUIRES_REVIEW"));
+        prior.localRequestJson = null;
+        prior.nextAttemptAt = null;
+        inbox.save(prior);
+        imports.recover();
+        var held = release(data);
+        assertThat(held.status).isEqualTo("RELEASED_MAPPING_REQUIRED");
+        assertThat(held.localOrderId).isNull();
+        assertThat(held.nextAttemptAt).isNull();
+        tx.remapStore(store);
+        imports.recover();
+        assertThat(row(held.uberOrderId).nextAttemptAt).isNull();
+        assertThat(row(held.uberOrderId).localOrderId).isNull();
+        assertThat(count("orders", "store_id", store)).isZero();
+        assertThat(count("order_dispatch_outbox", "store_id", store)).isZero();
+        assertThat(count("print_jobs", "store_id", store)).isZero();
+        receive(event(UUID.randomUUID().toString(), "orders.cancel", held.uberOrderId));
+        imports.processEvents();
+        assertThat(row(held.uberOrderId).cancelled).isTrue();
+    }
+
+    @Test
     void heldAcceptedFinancialSnapshotCannotBeRepricedByRefreshOrRemap() throws Exception {
         mirrorMode();
         var data = payload(UUID.randomUUID().toString());
@@ -2080,8 +2182,10 @@ class UberEatsPostgresIntegrationTest {
         addModifier(selected, "unknown-mod", "", "Unknown Modifier");
         var nested = ((ObjectNode) selected.get(3)).putArray("selected_modifier_groups").addObject().putArray("selected_items");
         addModifier(nested, "child-mod", "", "Nested Unknown");
+        ((ObjectNode) nested.get(0)).put("fulfillment_action", "REMOVE_ITEM");
         var raw = ((ArrayNode)data.at("/cart/items")).addObject();
         raw.put("id", "unknown-root").put("title", "Unknown Uber Item").put("quantity", 2);
+        raw.putObject("fulfillment_action").put("fulfillment_action_type", "CANCEL");
         addModifier(raw.putArray("selected_modifier_groups").addObject().putArray("selected_items"), "raw-egg", "", "Add Fried Egg");
         var released = release(data); dispatch(released.localOrderId);
         assertThat(released.status).isEqualTo("KITCHEN_SENT_WITH_MAPPING_WARNINGS");
@@ -2160,7 +2264,12 @@ class UberEatsPostgresIntegrationTest {
         normalRequest.external_order_note_snapshot = null; // Ordinary Pad has no external metadata.
         var normal = orderService.createOrReplaceDraftAndSubmit(normalRequest, null); dispatch(normal.id);
         mirrorMode();
-        var mirror = release(payload(UUID.randomUUID().toString())); dispatch(mirror.localOrderId);
+        var mirrorData = payload(UUID.randomUUID().toString());
+        ((ObjectNode) mirrorData.at("/cart/items/0")).putObject("fulfillment_action")
+                .put("fulfillment_action_type", "CANCEL");
+        var mirror = release(mirrorData);
+        assertThat(mirror.mappingStatus).isEqualTo("MAPPED");
+        dispatch(mirror.localOrderId);
         assertThat(normal.status).isEqualTo("completed");
         assertThat(orderService.getOrderDetail(mirror.localOrderId).status).isEqualTo("preparing");
         var device = new com.restaurant.system.printing.entity.StoreDevice();

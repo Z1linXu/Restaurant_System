@@ -65,7 +65,7 @@ public class UberEatsOrderNormalizer {
             if (nonEmpty(node.path("special_requests")))
                 issues.add("STRUCTURED_SPECIAL_REQUESTS_REQUIRE_REVIEW");
             if (nonEmpty(node.path("fulfillment_action")))
-                issues.add("FULFILLMENT_ACTION_REQUIRES_REVIEW");
+                issues.add(UberOrderSnapshot.Item.FULFILLMENT_ACTION_REQUIRES_REVIEW);
             if (!node.path("quantity").isIntegralNumber()) issues.add("QUANTITY_REQUIRED");
             int quantity = removed ? 1 : node.path("quantity").asInt();
             if (quantity < 1 || quantity > 100) issues.add("QUANTITY_OUT_OF_RANGE");

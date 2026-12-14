@@ -65,5 +65,7 @@ public record UberOrderSnapshot(
             boolean removed,
             String notes,
             List<Item> modifiers,
-            List<String> issues) {}
+            List<String> issues) {
+        public static final String FULFILLMENT_ACTION_REQUIRES_REVIEW = "FULFILLMENT_ACTION_REQUIRES_REVIEW";
+    }
 }

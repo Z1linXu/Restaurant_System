@@ -57,7 +57,7 @@ body 上限 256 KiB；仅存 event ID/type、environment、store/order UUID、bo
 
 `UberEatsMenuMappingService` 从现有 `MenuService.getCatalog` 获取同一份 effective prices、Chinese names、option type/code/group、station/category/SKU 和 combo configuration。组合组件 ID 与 Pad 固定兼容 ID/FNV 规则一致；组合小菜通过 linked local item ID/SKU 找到 REMOVE 选项。`removed_items` 必须配置 REMOVED_MODIFIER → REMOVE/COMBO_SIDE_REMOVE，不能当成 Add-on。
 
-完整支持 SIZE、NOODLE_TYPE、SPICY_LEVEL、SOUP_BASE、ADD_ON、REMOVE、COMBO、COMBO_EGG、COMBO_SIDE、COMBO_SIDE_REMOVE 以及 catalog 声明的组合组件。未知/多义/不可售/缺失必选/非法数量/失配 parent 使整个订单 MAPPING_REQUIRED。结构化 special_requests、fulfillment_action 与 cart fulfillment_issues 暂不支持，显式阻塞，绝不丢弃后继续 Accept。notes 进入同一 local notes/special instructions 流；超过现有 255 字段容量保守阻塞，不截断制作指令。
+完整支持 SIZE、NOODLE_TYPE、SPICY_LEVEL、SOUP_BASE、ADD_ON、REMOVE、COMBO、COMBO_EGG、COMBO_SIDE、COMBO_SIDE_REMOVE 以及 catalog 声明的组合组件。未知/多义/不可售/缺失必选/非法数量/失配 parent 使整个订单 MAPPING_REQUIRED。ORDER_MANAGER 对结构化 special_requests、fulfillment_action 与 cart fulfillment_issues 继续阻塞自动处理。notes 进入同一 local notes/special instructions 流，超过现有 255 字段容量保守阻塞，不截断制作指令。
 
 Owner/Admin 管理页：`/stores/{storeId}/admin/integrations/uber-eats`。选择现有本地菜品/选项、保存稳定标识。展示 enabled/environment、last observed webhook、Uber Store、未映射订单数。保存后重算 inbox 待处理映射；Accept 前再 GET 最新 Uber 订单和最新 catalog。配置 catalog 接口不依赖点餐 runtime 已启用。
 
@@ -124,6 +124,12 @@ notification schedules the accepted-state checks described in V32 below. ACCEPTE
 Financial snapshots remain separate from zero-valued kitchen records and in-store
 analytics. Existing OrderService, task/inventory logic, GRAB/HOT renderers, outbox,
 manual reprint audit/idempotency/Pad protections are reused.
+
+在 `KITCHEN_MIRROR` 下，员工在 Uber 平板处理缺货替换。商品和选项的
+`fulfillment_action` 仅表示缺货时的偏好。系统按顾客实际选择的商品、数量、选项和备注出单，
+不把 `item_substitutes` 加入订单。实际的 `cart.fulfillment_issues`、结构化
+`special_requests`、非法数量、取消和改单仍执行各自的保护规则。旧版因该偏好暂停的订单
+可能已由员工手工处理，迟到的放单通知和全店映射刷新均不会将这些订单自动送入厨房。
 
 Test Store `bd993244-5589-4b19-8f0d-dc2ba73d4273` currently reports
 `order_release_enabled=false`. Official release documentation describes kitchen

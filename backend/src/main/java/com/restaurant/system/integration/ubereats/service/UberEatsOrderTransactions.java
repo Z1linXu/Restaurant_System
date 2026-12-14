@@ -650,6 +650,12 @@ public class UberEatsOrderTransactions {
                 && !"SCHEDULED_REVIEW_REQUIRED".equals(row.status)
                 && (row.releasedAt != null || row.acceptedObservedAt != null)) return;
         if (row.acceptedObservedAt != null && "CREATED".equals(snapshot.current_state())) return;
+        // Staff may already have made a previously blocked order by hand. A late release or a
+        // store-wide remap must not send it to the kitchen for the first time after the upgrade.
+        if ("ACCEPTED".equals(snapshot.current_state()) && heldForLegacyPreference(row)) {
+            row.nextAttemptAt = null;
+            return;
+        }
         applySnapshot(row, snapshot);
         row.currentState = snapshot.current_state();
         row.stateObservedAt = LocalDateTime.now(ZoneOffset.UTC);
@@ -698,6 +704,13 @@ public class UberEatsOrderTransactions {
         row.updatedAt = LocalDateTime.now();
         orders.save(row);
         inboxEvents.changed(row.storeId);
+    }
+
+    private boolean heldForLegacyPreference(UberEatsOrder row) {
+        if (!"RELEASED_MAPPING_REQUIRED".equals(row.status) || row.mappingError == null) return false;
+        // Old mapping errors were stored as a JSON list of "title [id]: CODE" strings.
+        return Arrays.stream(decode(row.mappingError, String[].class))
+                .anyMatch(error -> error.endsWith(": " + UberOrderSnapshot.Item.FULFILLMENT_ACTION_REQUIRES_REVIEW));
     }
 
     /** Both accepted observation and release enter this same idempotent kitchen gate. */
