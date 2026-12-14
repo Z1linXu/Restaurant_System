@@ -1977,26 +1977,33 @@ class UberEatsPostgresIntegrationTest {
         var data = payload(UUID.randomUUID().toString());
         var line = (ObjectNode) data.at("/cart/items/0");
         line.putObject("fulfillment_action").put("fulfillment_action_type", "CANCEL");
-        switch (issue) {
-            case "fulfillment_issues" -> data.withObject("/cart").putArray(issue).addObject()
-                    .put("fulfillment_issue_type", "OUT_OF_ITEM");
-            case "special_requests" -> line.putArray(issue).addObject().putObject("allergy")
-                    .putArray("allergens_to_exclude").add("peanuts");
-            case "quantity" -> line.put("quantity", 0);
+        String expected = switch (issue) {
+            case "fulfillment_issues" -> {
+                data.withObject("/cart").putArray(issue).addObject().put("fulfillment_issue_type", "OUT_OF_ITEM");
+                yield "FULFILLMENT_ISSUES_REQUIRE_REVIEW";
+            }
+            case "special_requests" -> {
+                line.putArray(issue).addObject().putObject("allergy").putArray("allergens_to_exclude").add("peanuts");
+                yield "STRUCTURED_SPECIAL_REQUESTS_REQUIRE_REVIEW";
+            }
+            case "quantity" -> {
+                line.put("quantity", 0);
+                yield "QUANTITY_OUT_OF_RANGE";
+            }
             default -> throw new AssertionError(issue);
-        }
+        };
         var held = release(data);
         assertThat(held.status).isEqualTo("RELEASED_MAPPING_REQUIRED");
-        assertThat(held.mappingError).doesNotContain("FULFILLMENT_ACTION_REQUIRES_REVIEW");
+        assertThat(held.mappingError).contains(expected).doesNotContain("FULFILLMENT_ACTION_REQUIRES_REVIEW");
         assertThat(held.localOrderId).isNull();
         assertThat(held.nextAttemptAt).isNull();
-        assertThat(count("order_dispatch_outbox", "store_id", store)).isZero();
-        assertThat(count("print_jobs", "store_id", store)).isZero();
+        assertNoKitchenPipeline();
     }
 
     @Test
     void delayedReleaseDoesNotPrintAnOrderHeldUnderTheOldPreferenceRule() {
         mirrorMode();
+        processingGate.notBefore = "2026-09-01T00:00:00Z";
         var data = payload(UUID.randomUUID().toString()).put("current_state", "ACCEPTED");
         ((ObjectNode) data.at("/cart/items/0")).put("fulfillment_action", "REPLACE_FOR_ME");
         var prior = notify(data);
@@ -2016,9 +2023,16 @@ class UberEatsPostgresIntegrationTest {
         imports.recover();
         assertThat(row(held.uberOrderId).nextAttemptAt).isNull();
         assertThat(row(held.uberOrderId).localOrderId).isNull();
-        assertThat(count("orders", "store_id", store)).isZero();
-        assertThat(count("order_dispatch_outbox", "store_id", store)).isZero();
-        assertThat(count("print_jobs", "store_id", store)).isZero();
+        assertNoKitchenPipeline();
+
+        // A refresh without a placement time changes the operational status but keeps the hold reason.
+        var placedAt = data.remove("placed_at");
+        tx.remapStore(store);
+        imports.recover();
+        assertThat(row(held.uberOrderId).status).isEqualTo("CUTOVER_REVIEW_REQUIRED");
+        data.set("placed_at", placedAt);
+        assertThat(release(data).status).isEqualTo("CUTOVER_REVIEW_REQUIRED");
+        assertNoKitchenPipeline();
         receive(event(UUID.randomUUID().toString(), "orders.cancel", held.uberOrderId));
         imports.processEvents();
         assertThat(row(held.uberOrderId).cancelled).isTrue();

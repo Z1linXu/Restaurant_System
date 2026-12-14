@@ -707,7 +707,8 @@ public class UberEatsOrderTransactions {
     }
 
     private boolean heldForLegacyPreference(UberEatsOrder row) {
-        if (!"RELEASED_MAPPING_REQUIRED".equals(row.status) || row.mappingError == null) return false;
+        // A cutover check can change row.status while the original mapping failure still applies.
+        if (!"MAPPING_REQUIRED".equals(row.mappingStatus) || row.mappingError == null) return false;
         // Old mapping errors were stored as a JSON list of "title [id]: CODE" strings.
         return Arrays.stream(decode(row.mappingError, String[].class))
                 .anyMatch(error -> error.endsWith(": " + UberOrderSnapshot.Item.FULFILLMENT_ACTION_REQUIRES_REVIEW));
