@@ -98,6 +98,37 @@ class StoreRemovePostgresTest {
         });
     }
 
+    @Test void paidAddonCanShareIngredientWithFreeRemoveButLegacyRemoveStillBlocksDuplicates() throws Exception {
+        fresh(ds -> {
+            migrate(ds, null);
+            JdbcTemplate jdbc = new JdbcTemplate(ds);
+            Fixture f = fixture(jdbc);
+            long addon = id(jdbc, """
+                insert into menu_item_options(menu_item_id,option_type,option_group,option_code,name_zh,price_delta,is_active)
+                values (?,'addon','ADD_ON','bok_choy','加上海青',3,true) returning id
+                """, f.item());
+            var original = jdbc.queryForMap("select * from menu_item_options where id=?", addon);
+            try (Harness h = new Harness(ds)) {
+                var remove = h.service.create(write(f.store(), "bok_choy", "走上海青", true, 10));
+                var rules = rules(List.of(), rule(f.item(), "ALLOW"));
+                h.service.setApplicability(remove.id(), rules);
+                h.service.refreshStoreAssignments(f.store());
+                assertThat(jdbc.queryForMap("select * from menu_item_options where id=?", addon)).isEqualTo(original);
+                assertThat(jdbc.queryForMap("""
+                    select option_group, price_delta, name_zh from menu_item_options
+                    where menu_item_id=? and store_remove_id=? and is_active
+                    """, f.item(), remove.id())).containsEntry("option_group", "REMOVE")
+                    .containsEntry("price_delta", new BigDecimal("0.00")).containsEntry("name_zh", "走上海青");
+                var other = h.service.create(write(f.store(), "corn", "走玉米", true, 20));
+                legacy(jdbc, f.item(), "remove_corn", "走玉米", 0, true);
+                long before = revision(jdbc, f.store());
+                assertThatThrownBy(() -> h.service.setApplicability(other.id(), rules))
+                    .hasMessageContaining("REMOVE_LEGACY_CONFLICT");
+                assertThat(revision(jdbc, f.store())).isEqualTo(before);
+            }
+        });
+    }
+
     @Test void reconciliationRetainsNameParentAndMoneyConflictsAndIsIdempotentAndAtomic() throws Exception {
         fresh(ds->{migrate(ds,null);JdbcTemplate jdbc=new JdbcTemplate(ds);Fixture f=fixture(jdbc);
             long otherSameStore=id(jdbc,"insert into menu_items(store_id,category_id,name_zh,sort_order) values (?,?,'第二菜',0) returning id",f.store(),f.category());
