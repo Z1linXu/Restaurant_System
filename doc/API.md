@@ -2271,7 +2271,7 @@ GRAB/HOT reprint retains the original rendered snapshot and does not fetch Uber.
 ### Shared Remove printing vocabulary
 
 The stable `egg_on_side`, `meat_on_side`, `tendon_on_side`, `bok_choy_on_side`,
-and `chili_on_side` codes represent zero-price packaging instructions. The
+`vegetables_on_side`, and `chili_on_side` codes represent zero-price packaging instructions. The
 ticket vocabulary retains the `单放` instruction under the selected item.
 
 `GET /api/v1/admin/printing/display-rules?store_id=...` additionally returns
