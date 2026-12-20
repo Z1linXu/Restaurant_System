@@ -181,8 +181,14 @@ public class StoreRemoveService {
                 List<Long> linked = jdbc.query("select id from menu_item_options where menu_item_id=? and store_remove_id=?",
                     (rs,n)->rs.getLong(1),item.item_id(),remove.id());
                 if (linked.isEmpty() && item.effective()) {
-                    // An unresolved old identity must never be silently replaced by a second row.
-                    Integer existing = jdbc.queryForObject("select count(*) from menu_item_options where menu_item_id=? and option_code in (?,?) and store_remove_id is null",Integer.class,item.item_id(),RemoveSemantics.canonicalSemantic(remove.code()),"remove_"+RemoveSemantics.canonicalSemantic(remove.code()));
+                    // A paid ADD_ON can use the same ingredient code as a free REMOVE.
+                    // Keep ambiguous and unlinked removal identities protected.
+                    String ingredient = RemoveSemantics.canonicalSemantic(remove.code());
+                    Integer existing = jdbc.queryForObject("""
+                        select count(*) from menu_item_options
+                        where menu_item_id=? and option_code in (?,?) and store_remove_id is null
+                          and (option_group is distinct from 'ADD_ON' or option_type is distinct from 'addon')
+                        """, Integer.class, item.item_id(), ingredient, "remove_" + ingredient);
                     if (existing != null && existing > 0) throw failure("REMOVE_LEGACY_CONFLICT");
                     jdbc.update("""
                         insert into menu_item_options(menu_item_id,option_type,option_code,option_group,name_zh,name_en,
