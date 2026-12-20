@@ -577,6 +577,21 @@ class GrabReceiptRendererTest {
     }
 
     @Test
+    void frontdeskShowsVegetablesOnTheSideOnceWithoutChangingTheIngredient() {
+        OrderItem item = frontdeskSoupNoodleItem(1L, 1, "蔬菜面");
+        PrintRenderRequest request = new PrintRenderRequest();
+        request.module_code = PrintModuleCode.FRONTDESK_RECEIPT;
+        request.order = baseOrder();
+        request.order_items = List.of(item);
+        request.order_item_options = List.of(option(1L, item.id, "remove", "REMOVE", "vegetables_on_side", "蔬菜单放"));
+        request.happened_at = request.order.submitted_at;
+        String output = stripMarkup(new FrontdeskReceiptRenderer().render(request));
+        assertEquals(1, countOccurrences(output, "蔬菜单放"));
+        assertFalse(output.contains("走蔬菜"));
+        assertFalse(output.contains("上海青单放"));
+    }
+
+    @Test
     void frontdeskReceiptKeepsSmallDistinctFromMedium() {
         FrontdeskReceiptRenderer frontdeskRenderer = new FrontdeskReceiptRenderer();
         Order order = baseOrder();

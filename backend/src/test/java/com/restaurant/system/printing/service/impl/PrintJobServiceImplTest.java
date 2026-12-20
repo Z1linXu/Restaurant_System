@@ -111,7 +111,7 @@ class PrintJobServiceImplTest {
         when(printJobRepository.findById(job.id)).thenReturn(Optional.of(job));
         when(printJobRepository.save(any(PrintJob.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-        String body = "牛肉汤 大份 x1\n正常辣 | 辣单放\n牛筋面 x1\n蛋单放 肉单放 牛筋单放 上海青单放";
+        String body = "牛肉汤 大份 x1\n正常辣 | 辣单放\n牛筋面 x1\n蛋单放 肉单放 牛筋单放 上海青单放\n蔬菜面 x1\n蔬菜单放";
         String preview = PrintMarkup.withTopFeed(PrintMarkup.large("1里") + " (UPDATE)\n" + body);
         service.attachRenderedContent(job, null, preview);
         PrinterConfig printer = new PrinterConfig();

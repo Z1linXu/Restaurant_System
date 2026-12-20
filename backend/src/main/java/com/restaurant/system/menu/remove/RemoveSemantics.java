@@ -36,6 +36,7 @@ public final class RemoveSemantics {
         "meat_on_side", "肉单放",
         "tendon_on_side", "牛筋单放",
         "bok_choy_on_side", "上海青单放",
+        "vegetables_on_side", "蔬菜单放",
         "chili_on_side", "辣单放"
     );
 

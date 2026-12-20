@@ -9,6 +9,19 @@ import org.junit.jupiter.api.Test;
 
 class KitchenModifierTokenResolverTest {
     @Test
+    void mixedVegetablesOnTheSideStaysDistinctFromBokChoyInstructions() {
+        var rules = PrintingDisplayRuleContext.defaultContext();
+        assertThat(KitchenModifierTokenResolver.resolveRemove(remove("vegetables_on_side", "蔬菜单放"), rules))
+            .isEqualTo("蔬菜单放");
+        assertThat(KitchenModifierTokenResolver.resolveRemove(remove("remove_vegetables_on_side", null), rules))
+            .isEqualTo("蔬菜单放");
+        assertThat(KitchenModifierTokenResolver.resolveRemove(remove("bok_choy_on_side", "上海青单放"), rules))
+            .isEqualTo("上海青单放");
+        assertThat(KitchenModifierTokenResolver.resolveRemove(remove("bok_choy", "走上海青"), rules))
+            .isEqualTo("走上海青");
+    }
+
+    @Test
     void onionNeverBecomesGreenOnionAndLegacyIngredientNamesRemainDistinct() {
         var rules = context("{\"dictionaries\":{\"MODIFIER_REMOVE\":[],\"MODIFIER_ADD\":[]}}");
         assertThat(KitchenModifierTokenResolver.resolveRemove(remove("remove_onion", "走洋葱"), rules)).isEqualTo("走洋葱");

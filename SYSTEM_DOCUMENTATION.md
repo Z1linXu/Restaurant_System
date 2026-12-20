@@ -344,6 +344,10 @@ observations below are historical, not the current deployed identity.
 > a canonical `SIZE` row with a missing code remains invalid. No schema or data
 > backfill is required.
 
+> The zero-price REMOVE code `vegetables_on_side` prints 蔬菜单放 for the
+> whole vegetable portion. `bok_choy_on_side` prints 上海青单放 and the
+> separate `bok_choy` REMOVE continues to mean 走上海青.
+>
 > Kitchen modifier presentation contract: Menu Management defines orderable
 > Store options, while Store-scoped Printing Display Rules are optional wording
 > overrides and never admission control. `KitchenModifierTokenResolver` uses
