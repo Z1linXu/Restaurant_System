@@ -116,9 +116,9 @@ function buildCacheKey(query: AnalyticsSummaryQuery) {
 
 const request = apiRequest
 
-export async function fetchAnalyticsSummaries(query: AnalyticsSummaryQuery) {
+export async function fetchAnalyticsSummaries(query: AnalyticsSummaryQuery, cache: 'default' | 'no-store' = 'default') {
   const key = buildCacheKey(query)
-  const existing = summaryCache.get(key)
+  const existing = cache === 'default' && summaryCache.get(key)
   if (existing) {
     return existing
   }
@@ -141,7 +141,11 @@ export async function fetchAnalyticsSummaries(query: AnalyticsSummaryQuery) {
     params.set('end_date', query.endDate)
   }
 
-  const pending = request<AnalyticsSummaryResponse>(`/api/v1/admin/analytics/summaries?${params.toString()}`)
+  const path = `/api/v1/admin/analytics/summaries?${params.toString()}`
+  if (cache === 'no-store') {
+    return request<AnalyticsSummaryResponse>(path, { cache })
+  }
+  const pending = request<AnalyticsSummaryResponse>(path)
     .catch((error) => {
       summaryCache.delete(key)
       throw error

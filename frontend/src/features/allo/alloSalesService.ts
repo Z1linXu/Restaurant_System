@@ -75,6 +75,8 @@ export interface FinancialDetail {
     id: number
     store_id?: number
     current_revision: number
+    table_no?: string | null
+    pickup_no?: string | null
     status: string
     order_notes: string | null
     discount_type: string | null
@@ -106,7 +108,7 @@ export interface CheckoutPayment {
   coupon_name: string | null
 }
 export interface PaymentEvent {
-  action: 'SETTLE' | 'CORRECT' | 'BALANCE'
+  action: 'SETTLE' | 'CORRECT' | 'AMEND' | 'BALANCE'
   method: Tender
   recorded_at: string
   actor_name: string
@@ -142,6 +144,7 @@ export interface PaymentSummary {
 }
 
 export interface Adjustment {
+  expected_payment_version?: number
   request_key: string
   expected_revision: number
   action: string
@@ -155,6 +158,7 @@ export interface Adjustment {
 }
 
 export interface AdjustmentPreview {
+  sync_tender?: boolean
   before: Amounts
   after: Amounts
   items: {
@@ -180,7 +184,24 @@ export interface Preset {
 
 export type PresetDraft = Omit<Preset, 'id' | 'revision'> & Partial<Pick<Preset, 'id' | 'revision'>>
 
+export interface Reconciliation {
+  expected: number
+  difference: number
+  incoming: number
+  outgoing: number
+  open: Array<Pick<Outstanding, 'id' | 'order_type' | 'table_no' | 'pickup_no' | 'submitted_at'> & {
+    status: string; sale_date: string; method: Tender | null; received: number; due: number
+  }>
+  transfers: Array<Pick<Outstanding, 'id' | 'order_type' | 'table_no' | 'pickup_no'> & {
+    sale_date: string; event_date: string; amount: number
+  }>
+}
+
 export interface Overview extends Amounts {
+  coupon_discount?: number
+  coupon_orders?: number
+  other_discount?: number
+  reconciliation?: Reconciliation
   payments?: PaymentSummary
   business_date: string
   report_id?: string

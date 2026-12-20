@@ -110,6 +110,7 @@ export function AlloOrderActions({ store, id, onClose, onChanged }: {
     const request: Adjustment = {
       request_key: crypto.randomUUID(),
       expected_revision: detail.order.current_revision ?? 0,
+      expected_payment_version: detail.payment?.version ?? 0,
       action,
       reason,
     }
@@ -200,7 +201,7 @@ export function AlloOrderActions({ store, id, onClose, onChanged }: {
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 p-4">
       <section role="dialog" aria-modal="true" aria-label="订单操作" className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-3xl bg-white p-6">
         <header className="flex items-center justify-between gap-3">
-          <h2 className="text-2xl font-black">订单操作 {detail?.business_date}</h2>
+          <h2 className="text-2xl font-black">订单操作 {detail?.order.table_no || detail?.order.pickup_no} · {detail?.business_date}</h2>
           <button className={button} disabled={busy} onClick={onClose}>关闭</button>
         </header>
         {error && <p role="alert" className="my-3 rounded-xl bg-red-50 p-3 text-red-800">{error}</p>}
@@ -222,7 +223,14 @@ export function AlloOrderActions({ store, id, onClose, onChanged }: {
               <div className="my-5 rounded-2xl bg-red-50 p-4">
                 <h3 className="text-xl font-bold">确认{actionLabel(pending.request.action)}</h3>
                 <p>含税金额 {money(pending.before.total)} → {money(pending.after.total)}</p>
-                <p>账面已收调整 {money(pending.after.collected - pending.before.collected)}</p>
+                {pending.sync_tender ? (
+                  <div className="mt-2 rounded-xl bg-white p-3">
+                    <p className="text-lg font-bold">同步更正{detail.payment?.method === 'CARD' ? '刷卡' : '现金'}登记 · {money(pending.before.collected)} → {money(pending.after.collected)}</p>
+                    <p>按顾客实际支付金额确认。仅更正 POS 记录，不会扣款或退款。</p>
+                  </div>
+                ) : detail.payment?.method && pending.after.total !== pending.after.collected ? (
+                  <p className="mt-2 font-bold">原收款登记保留。请核对实际退款或补收。</p>
+                ) : null}
                 {pending.items.map((row, index) => (
                   <p key={index}>
                     {row.name} ×{row.quantity}

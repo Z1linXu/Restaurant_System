@@ -112,11 +112,13 @@ public class AnalyticsAggregationServiceImpl implements AnalyticsAggregationServ
     }
 
     @Override
+    @Transactional(readOnly=true, isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public AnalyticsSummaryResponse getSummaries(Long organizationId, Long storeId, String range) {
         return getSummaries(organizationId, storeId, range, null, null, null);
     }
 
     @Override
+    @Transactional(readOnly=true, isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public AnalyticsSummaryResponse getSummaries(
         Long organizationId,
         Long storeId,
@@ -133,7 +135,8 @@ public class AnalyticsAggregationServiceImpl implements AnalyticsAggregationServ
         response.range = normalizedRange;
         response.start_date = window.startDate.toString();
         response.end_date = window.endDate.toString();
-        List<Long> scope = readScope.stores(organizationId, storeId).stream().map(store -> store.id).toList();
+        var visibleStores = readScope.stores(organizationId, storeId);
+        List<Long> scope = visibleStores.stream().map(store -> store.id).toList();
         response.sales_daily_summaries = scope.stream().flatMap(id -> getDailySummaries(null, id, window).stream()).toList();
         response.sales_hourly_summaries =
             "today".equals(normalizedRange) && window.startDate.equals(window.endDate)
@@ -144,14 +147,84 @@ public class AnalyticsAggregationServiceImpl implements AnalyticsAggregationServ
         response.analytics_alerts = scope.stream().flatMap(id -> getAlerts(null, id, window).stream()).toList();
         response.channel_sales = channelSalesService.build(scope, window.startDate, window.endDate,
             "today".equals(normalizedRange) && window.startDate.equals(window.endDate));
+        for (Store store : visibleStores) {
+            if ("ALLO_NOUILLES_TEST".equals(store.code)) refreshAllo(response, store, window);
+        }
         return response;
     }
+
+    // Overlay the current or changed trading days in the same read snapshot as channel_sales.
+    // Never rebuild analytics tables on a checkout or from a GET.
+    private void refreshAllo(AnalyticsSummaryResponse response, Store store, DateRangeWindow window) {
+        var daily = new ArrayList<>(response.sales_daily_summaries);
+        var hours = new ArrayList<>(response.sales_hourly_summaries);
+        var menu = new ArrayList<>(response.menu_item_sales_summaries);
+        var performance = new ArrayList<>(response.store_performance_summaries);
+        var saved = daily.stream().filter(d -> store.id.equals(d.store_id))
+            .collect(Collectors.groupingBy(d -> d.summary_date));
+        var orders = orderRepository.findAllByStoreId(store.id).stream()
+            .filter(o -> !o.kitchenMirror() && o.external_source == null).toList();
+        var byDate = orders.stream().filter(o -> o.submitted_at != null)
+            .filter(o -> !o.submitted_at.toLocalDate().isBefore(window.startDate)
+                && !o.submitted_at.toLocalDate().isAfter(window.endDate))
+            .collect(Collectors.groupingBy(o -> o.submitted_at.toLocalDate()));
+        for (var entry : byDate.entrySet()) {
+            LocalDate date = entry.getKey();
+            var existing = saved.getOrDefault(date, List.of());
+            // V1 does not enforce a unique store/day. Never trust an ambiguous or partial snapshot.
+            var old = existing.size() == 1 ? existing.get(0) : null;
+            var completed = entry.getValue().stream().filter(SalesReporting::eligible).toList();
+            var cancelled = entry.getValue().stream().filter(o -> "cancelled".equals(o.status)).toList();
+            if (old != null && old.net_sales != null && old.updated_at != null && !date.equals(LocalDate.now())
+                    && Objects.equals(old.order_count, completed.size())
+                    && Objects.equals(old.cancelled_order_count, cancelled.size())
+                    && scale(sumTotals(completed)).compareTo(old.net_sales) == 0
+                    && entry.getValue().stream().noneMatch(o -> o.updated_at != null && !o.updated_at.isBefore(old.updated_at))) continue;
+            var rows = computeRows(date, store, orders, completed, cancelled);
+            if (old != null) rows.daily.id = old.id;
+            daily.removeIf(r -> store.id.equals(r.store_id) && date.equals(r.summary_date));
+            hours.removeIf(r -> store.id.equals(r.store_id) && date.equals(r.summary_date));
+            menu.removeIf(r -> store.id.equals(r.store_id) && date.equals(r.summary_date));
+            performance.removeIf(r -> store.id.equals(r.store_id) && date.equals(r.summary_date));
+            daily.add(rows.daily);
+            if ("today".equals(response.range)) hours.addAll(rows.hours);
+            menu.addAll(rows.menu);
+            performance.add(rows.performance);
+        }
+        daily.sort(Comparator.comparing(d -> d.summary_date));
+        performance.sort(Comparator.comparing(d -> d.summary_date));
+        response.sales_daily_summaries = daily;
+        response.sales_hourly_summaries = hours;
+        response.menu_item_sales_summaries = menu;
+        response.store_performance_summaries = performance;
+    }
+
+    private record DayRows(SalesDailySummary daily, List<SalesHourlySummary> hours, List<MenuItemSalesSummary> menu,
+                           StorePerformanceSummary performance, List<OrderItem> lines) {}
 
     private void rebuildStoreForDate(LocalDate summaryDate, Store store) {
         Date sqlSummaryDate = Date.valueOf(summaryDate);
         List<Order> storeOrders = orderRepository.findAllByStoreId(store.id).stream().filter(order -> !order.kitchenMirror() && !"UBER_EATS".equals(order.external_source)).toList();
         List<Order> completedOrders = storeOrders.stream().filter(SalesReporting::eligible).filter(order -> matchesDate(order.submitted_at, summaryDate)).toList();
         List<Order> cancelledOrders = orderRepository.findCancelledByStoreIdAndUpdatedDate(store.id, sqlSummaryDate).stream().filter(order -> !order.kitchenMirror() && !"UBER_EATS".equals(order.external_source)).toList();
+        var rows = computeRows(summaryDate, store, storeOrders, completedOrders, cancelledOrders);
+        salesDailySummaryRepository.deleteAllBySummary_dateAndStore_id(summaryDate, store.id);
+        salesHourlySummaryRepository.deleteAllBySummary_dateAndStore_id(summaryDate, store.id);
+        menuItemSalesSummaryRepository.deleteAllBySummary_dateAndStore_id(summaryDate, store.id);
+        storePerformanceSummaryRepository.deleteAllBySummary_dateAndStore_id(summaryDate, store.id);
+        analyticsAlertRepository.deleteAllByStore_idAndCreated_atBetween(store.id, summaryDate.atStartOfDay(), summaryDate.plusDays(1).atStartOfDay());
+
+        salesDailySummaryRepository.save(rows.daily);
+        rows.hours.forEach(salesHourlySummaryRepository::save);
+        rows.menu.forEach(menuItemSalesSummaryRepository::save);
+        storePerformanceSummaryRepository.save(rows.performance);
+        createAlertsForDate(summaryDate, store, rows.daily, rows.lines);
+        log.info("Analytics rebuild completed: targetDate={}, storeId={}, orders={}, menuItemRows={}",
+            summaryDate, store.id, completedOrders.size(), rows.menu.size());
+    }
+
+    private DayRows computeRows(LocalDate summaryDate, Store store, List<Order> storeOrders,
+                                List<Order> completedOrders, List<Order> cancelledOrders) {
         List<OrderItem> completedOrderItems = fetchOrderItems(completedOrders);
         if ("ALLO_NOUILLES_TEST".equals(store.code) && !completedOrderItems.isEmpty()) {
             var choices = orderItemOptions.findAllByOrderItemIds(completedOrderItems.stream().map(i -> i.id).toList());
@@ -164,23 +237,6 @@ public class AnalyticsAggregationServiceImpl implements AnalyticsAggregationServ
         BigDecimal totalCost = scale(sumItemCosts(completedOrderItems, costByMenuItemId));
         BigDecimal totalProfit = scale(netSales.subtract(totalCost));
         BigDecimal profitMargin = scale(percentOf(totalProfit, netSales));
-
-        log.info(
-            "Analytics rebuild started: targetDate={}, storeId={}, completedOrdersFound={}, totalGrossSales={}, totalNetSales={}, totalCost={}, totalProfit={}",
-            summaryDate,
-            store.id,
-            completedOrders.size(),
-            grossSales,
-            netSales,
-            totalCost,
-            totalProfit
-        );
-
-        salesDailySummaryRepository.deleteAllBySummary_dateAndStore_id(summaryDate, store.id);
-        salesHourlySummaryRepository.deleteAllBySummary_dateAndStore_id(summaryDate, store.id);
-        menuItemSalesSummaryRepository.deleteAllBySummary_dateAndStore_id(summaryDate, store.id);
-        storePerformanceSummaryRepository.deleteAllBySummary_dateAndStore_id(summaryDate, store.id);
-        analyticsAlertRepository.deleteAllByStore_idAndCreated_atBetween(store.id, summaryDate.atStartOfDay(), summaryDate.plusDays(1).atStartOfDay());
 
         SalesDailySummary dailySummary = new SalesDailySummary();
         dailySummary.summary_date = summaryDate;
@@ -197,7 +253,8 @@ public class AnalyticsAggregationServiceImpl implements AnalyticsAggregationServ
         dailySummary.profit_margin = profitMargin;
         dailySummary.created_at = summaryDate.atStartOfDay();
         dailySummary.updated_at = LocalDateTime.now();
-        salesDailySummaryRepository.save(dailySummary);
+        var hours = new ArrayList<SalesHourlySummary>();
+        var menu = new ArrayList<MenuItemSalesSummary>();
 
         Map<Integer, List<Order>> ordersByHour = completedOrders.stream()
             .filter(order -> order.submitted_at != null)
@@ -213,7 +270,7 @@ public class AnalyticsAggregationServiceImpl implements AnalyticsAggregationServ
             hourlySummary.order_count = hourOrders.size();
             hourlySummary.created_at = summaryDate.atStartOfDay();
             hourlySummary.updated_at = LocalDateTime.now();
-            salesHourlySummaryRepository.save(hourlySummary);
+            hours.add(hourlySummary);
         }
 
         Map<Long, AggregatedItem> aggregatedItems = new LinkedHashMap<>();
@@ -245,7 +302,7 @@ public class AnalyticsAggregationServiceImpl implements AnalyticsAggregationServ
             summary.order_count = item.orderIds.size();
             summary.created_at = summaryDate.atStartOfDay();
             summary.updated_at = LocalDateTime.now();
-            menuItemSalesSummaryRepository.save(summary);
+            menu.add(summary);
         });
 
         StorePerformanceSummary performanceSummary = new StorePerformanceSummary();
@@ -260,18 +317,7 @@ public class AnalyticsAggregationServiceImpl implements AnalyticsAggregationServ
             : 0;
         performanceSummary.created_at = summaryDate.atStartOfDay();
         performanceSummary.updated_at = LocalDateTime.now();
-        storePerformanceSummaryRepository.save(performanceSummary);
-
-        createAlertsForDate(summaryDate, store, dailySummary, completedOrderItems);
-
-        int summaryRowsInserted = 1 + 24 + aggregatedItems.size() + 1;
-        log.info(
-            "Analytics rebuild completed: targetDate={}, storeId={}, summaryRowsInserted={}, dailyRows=1, hourlyRows=24, menuItemRows={}, storePerformanceRows=1",
-            summaryDate,
-            store.id,
-            summaryRowsInserted,
-            aggregatedItems.size()
-        );
+        return new DayRows(dailySummary, hours, menu, performanceSummary, completedOrderItems);
     }
 
     private void createAlertsForDate(LocalDate summaryDate, Store store, SalesDailySummary dailySummary, List<OrderItem> completedOrderItems) {

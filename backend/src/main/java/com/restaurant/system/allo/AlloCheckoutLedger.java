@@ -27,9 +27,36 @@ public class AlloCheckoutLedger {
         return rows.isEmpty() ? null : rows.get(0);
     }
 
+    public boolean hasBalanceEvent(long orderId) {
+        return Boolean.TRUE.equals(db.queryForObject("""
+            select exists (select 1 from allo_checkout_events where order_id=? and action='BALANCE')
+            """, Boolean.class, orderId));
+    }
+
+    /** Caller holds the order lock and persists both snapshots in the same transaction.
+     * Use V49 CORRECT, with a server-only key namespace (client keys cannot contain ':').
+     * Retain the original payment date and method, even for a temporary full discount. */
+    public void correctDiscount(long id, Map<String,Object> payment, BigDecimal due, BigDecimal couponAmount,
+                                String couponName, String adjustmentHash, Long actorId, String actorName) {
+        var method = (String)payment.get("method");
+        var delta = due.subtract((BigDecimal)payment.get("received"));
+        int updated = db.update("""
+            update allo_checkouts set received=?,coupon_amount=?,coupon_name=?,version=version+1
+            where order_id=? and version=? and method=? and received=?
+            """,due,couponAmount,couponName,id,payment.get("version"),method,payment.get("received"));
+        if (updated!=1) throw new IllegalStateException("CHECKOUT_CHANGED");
+        db.update("""
+            insert into allo_checkout_events(order_id,request_key,request_body,action,method,business_date,
+                recorded_at,actor_id,actor_name,card_delta,cash_delta)
+            values (?,?,?,'CORRECT',?,?,clock_timestamp(),?,?,?,?)
+            """, id,"discount:"+adjustmentHash,adjustmentHash,method,payment.get("payment_date"),actorId,actorName,
+            "CARD".equals(method) ? delta : BigDecimal.ZERO,"CASH".equals(method) ? delta : BigDecimal.ZERO);
+    }
+
     public List<Map<String,Object>> history(long orderId) {
         return db.queryForList("""
-            select action,method,business_date,recorded_at,actor_name,card_delta,cash_delta
+            select case when action='CORRECT' and request_key like 'discount:%' then 'AMEND' else action end as action,
+                   method,business_date,recorded_at,actor_name,card_delta,cash_delta
             from allo_checkout_events where order_id=? order by id
             """, orderId);
     }
@@ -46,6 +73,44 @@ public class AlloCheckoutLedger {
             """,store,pickupOnly,saleDate,saleDate,carryOver,saleDate);
     }
 
+    /** Sales belong to the order day. Cash flow belongs to the event day.
+     * Show both sides of a transfer, including negative refund events, without counting it twice. */
+    public Map<String,Object> reconcile(long store, LocalDate date, boolean carryOver, BigDecimal total,
+                                        Map<String,Object> payments) {
+        var open = db.queryForList("""
+            select o.id,o.order_type,o.pickup_no,o.table_no,o.status,
+                   to_char(o.submitted_at,'YYYY-MM-DD HH24:MI:SS') as submitted_at,
+                   o.submitted_at::date as sale_date,c.method,c.received,
+                   case when o.status='cancelled' then 0 else o.total_amount end as due
+            from allo_checkouts c join orders o on o.id=c.order_id
+            where o.store_id=? and o.status in ('completed','cancelled')
+              and (o.submitted_at::date=? or (? and o.submitted_at::date<?))
+              and ((c.method is null and o.status='completed') or
+                   (c.method is not null and c.received<>case when o.status='cancelled' then 0 else o.total_amount end))
+            order by o.submitted_at,o.id
+            """,store,date,carryOver,date);
+        var transfers = db.queryForList("""
+            select o.id,o.order_type,o.pickup_no,o.table_no,o.submitted_at::date as sale_date,
+                   e.business_date as event_date, sum(e.card_delta+e.cash_delta) as amount
+            from allo_checkout_events e join orders o on o.id=e.order_id
+            where o.store_id=? and o.submitted_at::date<>e.business_date
+              and (e.business_date=? or o.submitted_at::date=?)
+            group by o.id,e.business_date having sum(e.card_delta+e.cash_delta)<>0
+            order by e.business_date,o.id
+            """,store,date,date);
+        BigDecimal incoming = BigDecimal.ZERO, outgoing = BigDecimal.ZERO;
+        for (var transfer : transfers) {
+            BigDecimal amount = (BigDecimal)transfer.get("amount");
+            if (date.toString().equals(transfer.get("event_date").toString())) incoming = incoming.add(amount);
+            else outgoing = outgoing.add(amount);
+        }
+        BigDecimal expected = total.subtract((BigDecimal)payments.get("legacy_amount")).add(incoming).subtract(outgoing);
+        BigDecimal received = ((BigDecimal)payments.get("card_amount")).add((BigDecimal)payments.get("cash_amount"));
+        return Map.of("open",open,"transfers",transfers,"incoming",AlloMoney.cents(incoming),
+            "outgoing",AlloMoney.cents(outgoing),"expected",AlloMoney.cents(expected),
+            "difference",AlloMoney.cents(received.subtract(expected)));
+    }
+
     public Map<String,Object> summary(long store, LocalDate date, boolean carryOver) {
         var data = db.queryForMap("""
             select count(*) filter(where c.coupon_name is not null) as coupon_count,
@@ -56,6 +121,8 @@ public class AlloCheckoutLedger {
             with order_day as (
                 select e.order_id, (array_agg(e.method order by e.id desc))[1] as final_method,
                        bool_or(e.action='SETTLE' and e.method='ZERO') as zero_settled,
+                       ((array_agg(e.request_key order by e.id desc))[1] like 'discount:%'
+                           and sum(e.card_delta+e.cash_delta)=0) as corrected_zero,
                        bool_or(e.action in ('SETTLE','BALANCE') and e.card_delta+e.cash_delta>0) as collected,
                        sum(e.card_delta) as card, sum(e.cash_delta) as cash,
                        count(*) filter(where e.action='BALANCE' and e.card_delta<0) as card_refunds,
@@ -65,9 +132,9 @@ public class AlloCheckoutLedger {
                 from allo_checkout_events e join orders o on o.id=e.order_id
                 where o.store_id=? and e.business_date=? group by e.order_id
             )
-            select count(*) filter(where collected and final_method='CARD') as card_count,
-                   count(*) filter(where collected and final_method='CASH') as cash_count,
-                   count(*) filter(where zero_settled) as zero_count,
+            select count(*) filter(where collected and not corrected_zero and final_method='CARD') as card_count,
+                   count(*) filter(where collected and not corrected_zero and final_method='CASH') as cash_count,
+                   count(*) filter(where zero_settled or corrected_zero) as zero_count,
                    coalesce(sum(card),0) as card_amount, coalesce(sum(cash),0) as cash_amount,
                    coalesce(sum(card_refunds),0) as card_refund_count, coalesce(sum(cash_refunds),0) as cash_refund_count,
                    coalesce(sum(card_refunded),0) as card_refunded, coalesce(sum(cash_refunded),0) as cash_refunded

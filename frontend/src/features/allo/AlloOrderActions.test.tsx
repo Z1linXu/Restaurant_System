@@ -37,7 +37,9 @@ it('ignores a late payment correction after switching to a different order', asy
   vi.mocked(salesApi).mockImplementationOnce(() => new Promise<FinancialDetail>(resolve => { finish=resolve }))
   const onChanged=vi.fn()
   await act(async () => { renderer=create(<AlloPaymentDetail detail={settled} store={1} onChanged={onChanged}/>) })
-  await act(async () => { renderer!.root.findByType('button').props.onClick() })
+  const buttons = renderer!.root.findAllByType('button')
+  expect(buttons.some(b => b.children.join('') === 'Print final receipt')).toBe(true)
+  await act(async () => { buttons.find(b => b.children.join('').includes('Correct to'))!.props.onClick() })
   const next={...settled,order:{...settled.order,id:2}}
   await act(async () => { renderer!.update(<AlloPaymentDetail detail={next} store={1} onChanged={onChanged}/>) })
   await act(async () => { finish(settled) })
@@ -105,4 +107,26 @@ it('previews one of two servings, reuses its request on confirmation, and offers
   expect(salesApi).toHaveBeenLastCalledWith(1, '/orders/1/preview', expect.objectContaining({
     action: 'DISCOUNT', expected_revision: 5, discount_type: 'AMOUNT', discount_value: 10, discount_name: '$10 OFF',
   }))
+})
+
+it.each([['CARD', '刷卡'], ['CASH', '现金']] as const)('shows the %s correction before committing the same preview', async (method, tender) => {
+  const paid = {...detail, payment:{method,received:55.19,version:3}}
+  vi.mocked(salesApi).mockImplementation(async (_store, path) => {
+    if (path === '/orders/1') return paid
+    if (path.endsWith('/preview')) return { before, after, items: [], sync_tender: true }
+    if (path.endsWith('/adjustments')) return {...paid,amounts:after,payment:{method,received:after.total,version:4}}
+    return []
+  })
+  await act(async () => { renderer = create(<AlloOrderActions store={1} id={1} onClose={()=>{}} onChanged={()=>{}}/>) })
+  const click = (name:string) => act(async () => {
+    renderer!.root.findAllByType('button').find(button=>button.children.join('')===name)!.props.onClick()
+  })
+  await click('加折扣')
+  await click('Order 50% OFF')
+  const preview=vi.mocked(salesApi).mock.calls.find(([,path])=>path.endsWith('/preview'))![2]
+  expect(preview).toMatchObject({expected_payment_version:3,expected_revision:4,action:'DISCOUNT'})
+  expect(renderer!.root.findAllByType('p').some(p=>p.children.join('').includes('同步更正'+tender+'登记 · $55.19 → $41.39'))).toBe(true)
+  await click('确认执行')
+  expect(salesApi).toHaveBeenCalledWith(1,'/orders/1/adjustments',preview)
+  expect(vi.mocked(salesApi).mock.calls.some(([,path])=>path.endsWith('/checkout'))).toBe(false)
 })

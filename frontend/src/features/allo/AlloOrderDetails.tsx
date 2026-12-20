@@ -38,7 +38,8 @@ export function AdjustmentHistory({ rows }: { rows: Ledger[] }) {
         return (
           <div className="rounded-xl bg-stone-50 p-3 text-sm" key={row.id}>
             <p>{[row.display_time, row.actor_name, row.table_no ?? row.pickup_no ?? row.order_type].filter(Boolean).join(' · ')}</p>
-            <p className="font-bold">{actionLabel(row.action)} · 账面已收调整 {money(row.collected_delta)}</p>
+            <p className="font-bold">{actionLabel(row.action)} · 应收 {money(before.total)} → {money(after.total)}</p>
+            {row.collected_delta !== 0 && <p>账面已收 {money(before.collected)} → {money(after.collected)}</p>}
             <p>{changesText(row.item_changes)} {row.reason}</p>
             <details>
               <summary className="min-h-10 cursor-pointer py-2">前后金额</summary>

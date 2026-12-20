@@ -58,7 +58,7 @@ public class AlloCheckoutService {
         if(req.coupon()!=null && req.remove_coupon()) throw conflict("CHECKOUT_COUPON_INVALID");
         if(req.coupon()==null && !req.remove_coupon()) return null;
         return new AlloSalesService.Adjustment(UUID.randomUUID().toString(),req.expected_revision(),
-            req.remove_coupon()?"REMOVE_COUPON":"APPLY_COUPON",null,null,null,null,"Checkout",null,req.coupon());
+            req.remove_coupon()?"REMOVE_COUPON":"APPLY_COUPON",null,null,null,null,"Checkout",null,req.coupon(),null);
     }
 
     @Transactional(readOnly=true)

@@ -120,7 +120,7 @@ export function ProfitReportPage() {
                 </thead>
                 <tbody>
                   {visibleDailyRows.map((row) => (
-                    <tr key={row.id} className="border-t border-[rgba(26,28,25,0.06)]">
+                    <tr key={row.id ?? (row.store_id + '-' + row.summary_date)} className="border-t border-[rgba(26,28,25,0.06)]">
                       <td className="px-4 py-3 font-semibold text-[var(--on-surface)]">{row.summary_date}</td>
                       <td className="px-4 py-3 text-[var(--on-surface)]">{formatCurrency(Number(row.net_sales ?? 0))}</td>
                       <td className="px-4 py-3 text-[var(--muted)]">{formatCurrency(Number(row.total_cost ?? 0))}</td>

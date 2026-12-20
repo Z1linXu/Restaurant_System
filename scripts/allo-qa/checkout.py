@@ -7,7 +7,7 @@ import secrets
 from datetime import date, timedelta
 import runtime
 from five_orders import Api, json_safe
-from promotions import login
+from promotions import login, selection
 
 SALES = '/allo/stores/1/sales'
 def main():
@@ -19,8 +19,8 @@ def main():
     owner = login(cfg,'allo_owner','owner_password')
     sku = next(i for c in owner.call('/menu/catalog?store_id=1')['categories'] for i in c['items'] if i['sku']=='AN_C1')
     tag=secrets.token_hex(4)
-    def make(pickup):
-        request={'store_id':1,'order_type':'pickup' if pickup else 'dine_in','items':[{'menu_item_id':sku['id'],'quantity':1,'options':[]}]}
+    def make(pickup,items=None):
+        request={'store_id':1,'order_type':'pickup' if pickup else 'dine_in','items':items or [{'menu_item_id':sku['id'],'quantity':1,'options':[]}]}
         if pickup: request['pickup_no']='QA-'+secrets.token_hex(5)
         else: request['table_no']='TEST-2'
         draft=front.call('/orders','POST',request)
@@ -130,10 +130,126 @@ def main():
     assert today_after['card_refunded']-today_before['card_refunded']==collected['payment']['received']
     assert today_after['card_amount']-today_before['card_amount']==-collected['payment']['received']
     assert today_after['cash_amount']-today_before['cash_amount']==collected['payment']['received']
+    def edit_request(i,action,**kw):
+        d=detail(i)
+        return {'action':action,'expected_revision':d['order']['current_revision'],
+                'expected_payment_version':d['payment']['version'],'request_key':secrets.token_hex(16),**kw}
+    def edit(i,r,expected=(200,),preview=False):
+        return front.call(f'{SALES}/orders/{i}/'+('preview' if preview else 'adjustments'),'POST',r,expected)
+    def overview(): return front.call(SALES+'/overview')
+    def live():
+        d=overview()
+        stats=owner.call('/admin/analytics/summaries?store_id=1&range=today&anchor_date='+d['business_date'])
+        daily=stats['sales_daily_summaries'][0]
+        assert daily['net_sales']==d['total']==stats['channel_sales']['totals']['total']['revenue']
+        assert sum(r['sales_amount'] for r in stats['sales_hourly_summaries'])==d['total']
+        assert sum(r['sales_amount'] for r in stats['menu_item_sales_summaries'])==d['total']
+        assert stats['store_performance_summaries'][0]['sales_amount']==d['total']
+        assert daily['order_count']==d['order_count']
+        assert d['coupon_discount']+d['other_discount']==d['discount']
+        assert d['collected']-d['reconciliation']['expected']==d['reconciliation']['difference']
+        return d
+    catalog={i['sku']:i for c in owner.call('/menu/catalog?store_id=1')['categories'] for i in c['items']}
+    def line(code,n=1): return {'menu_item_id':catalog['AN_'+code]['id'],'quantity':n,'options':[]}
+    fifty=dict(discount_type='PERCENT',discount_value=50,discount_name='50% Off')
+    ten=dict(discount_type='AMOUNT',discount_value=10,discount_name='$10 OFF')
+    card=make(True,[line('C2',2)])
+    paid=post(card,intent(card))
+    assert paid['payment']['received']==Decimal('39.07')
+    baseline=live(); count=jobs(card)
+    initial_print=front.call(SALES+'/reports','POST',{})
+    r=edit_request(card,'DISCOUNT',**fifty)
+    preview=edit(card,r,preview=True)
+    assert preview['sync_tender'] and preview['after']['collected']==Decimal('19.53')
+    assert detail(card)['payment']==paid['payment']
+    changed=edit(card,r)
+    assert changed['payment']['method']=='CARD' and changed['payment']['received']==Decimal('19.53')
+    assert changed['payment']['version']==2 and len(changed['payment_history'])==2
+    event=changed['payment_history'][-1]
+    assert event['card_delta']==Decimal('-19.54') and not event['cash_delta'] and event['action']=='AMEND'
+    assert event['business_date']==paid['payment']['payment_date']
+    assert edit(card,r)['payment_history']==changed['payment_history']
+    edit(card,{**r,'discount_value':25},(409,))
+    edit(card,{**r,'request_key':secrets.token_hex(16)},(409,))
+    now=live()
+    assert now['total']-baseline['total']==now['collected']-baseline['collected']==Decimal('-19.54')
+    assert now['payments']['card_refunded']==baseline['payments']['card_refunded']
+    assert now['payments']['cash_amount']==baseline['payments']['cash_amount']
+    assert now['reconciliation']['difference']==baseline['reconciliation']['difference'] and jobs(card)==count
+    assert card not in [o['id'] for o in now['reconciliation']['open']]
+    report=front.call(SALES+'/reports','POST',{})
+    assert '实收减应收' in report['rendered_text'] and '其中 Coupon' in report['rendered_text']
+    assert '已收调整' not in report['rendered_text'] and '应收变化: $-19.54' in report['rendered_text']
+    oldprint=front.call(SALES+'/reports/print','POST',{'report_id':initial_print['report_id'],'request_key':secrets.token_hex(16)})
+    assert 'Total incl. Tax: $'+str(initial_print['total']) in oldprint['rendered_text_snapshot']
+    receipt=front.call(f'/orders/{card}/reprint','POST',{'receipt_type':'FRONTDESK_RECEIPT','idempotency_key':secrets.token_hex(16)})
+    assert '$19.53' in receipt['rendered_text_snapshot']
+    assert edit(card,edit_request(card,'APPLY_COUPON',coupon=five))['payment']['coupon_amount']==5
+    previous=summary()
+    zeroed=edit(card,edit_request(card,'APPLY_COUPON',coupon=free))
+    assert zeroed['payment']['received']==0 and zeroed['payment']['method']=='CARD'
+    assert summary()['card_count']==previous['card_count']-1 and summary()['zero_count']==previous['zero_count']+1
+    restored=edit(card,edit_request(card,'REMOVE_COUPON'))
+    assert restored['payment']['received']==Decimal('39.07') and restored['payment']['coupon_name'] is None
+    assert summary()['card_count']==previous['card_count']
+    cash=make(False,[line('C2'),line('A4'),selection(catalog['AN_B4'],codes=('choice_thin',))])
+    posted=post(cash,intent(cash,'CASH'))
+    assert posted['payment']['received']==Decimal('52.85')
+    snap=live()
+    rc=edit_request(cash,'DISCOUNT',**ten)
+    current=edit(cash,rc)
+    assert current['payment']['received']==Decimal('41.36') and current['payment_history'][-1]['cash_delta']==Decimal('-11.49')
+    assert live()['payments']['cash_amount']-snap['payments']['cash_amount']==Decimal('-11.49')
+    stale=edit_request(cash,'REMOVE_DISCOUNT')
+    post(cash,intent(cash,'CARD','CORRECT'))
+    edit(cash,stale,(409,))
+    cleared=edit(cash,edit_request(cash,'REMOVE_DISCOUNT'))
+    assert cleared['payment']['method']=='CARD' and cleared['payment']['received']==Decimal('52.85')
+    single=cleared['items'][0]['id']
+    half=edit(cash,edit_request(cash,'ITEM_HALF_OFF',items=[{'item_id':single,'quantity':1}]))
+    assert half['payment']['received']==half['amounts']['total']<Decimal('52.85')
+    void=edit(cash,edit_request(cash,'VOID_ITEMS',items=[{'item_id':single,'quantity':1}]))
+    assert void['payment']==half['payment']
+    assert cash in [o['id'] for o in overview()['reconciliation']['open']]
+    untouched=edit(cash,edit_request(cash,'DISCOUNT',**ten))
+    assert untouched['payment']==void['payment']
+    actual=post(cash,intent(cash,'CARD','BALANCE'))
+    post_refund=edit(cash,edit_request(cash,'REMOVE_DISCOUNT'))
+    assert post_refund['payment']==actual['payment'] and post_refund['amounts']['total']>actual['payment']['received']
+    assert cash in [o['id'] for o in live()['reconciliation']['open']]
+    post(cash,intent(cash,'CARD','BALANCE'))
+    assert cash not in [o['id'] for o in live()['reconciliation']['open']]
+    uncollected=make(True)
+    pending=edit(uncollected,edit_request(uncollected,'DISCOUNT',**ten))
+    assert pending['payment']['method'] is None and pending['payment']['received']==0
+    post(uncollected,intent(uncollected,'CASH'))
+    # A v1.4 pickup preview has no payment version. Settling on a newer Pad
+    # does not bump the order revision and must not let the old Pad amend that payment.
+    parallel=make(True)
+    modern=edit_request(parallel,'DISCOUNT',**ten)
+    older={k:v for k,v in modern.items() if k!='expected_payment_version'}
+    assert not edit(parallel,older,preview=True)['sync_tender']
+    original=post(parallel,intent(parallel,'CARD'))
+    edit(parallel,modern,(409,))
+    legacy=edit(parallel,older)
+    assert legacy['payment']==original['payment'] and len(legacy['payment_history'])==1
+    assert edit(parallel,older)['payment_history']==legacy['payment_history']
+    assert parallel in [o['id'] for o in overview()['reconciliation']['open']]
+    restored=edit(parallel,edit_request(parallel,'REMOVE_DISCOUNT'))
+    assert restored['payment']==original['payment']
+    race=make(True)
+    post(race,intent(race))
+    rr=edit_request(race,'DISCOUNT',**ten)
+    with ThreadPoolExecutor(2) as pool:
+        concurrent=list(pool.map(lambda _:edit(race,rr),range(2)))
+    assert len(detail(race)['payment_history'])==2 and concurrent[0]['payment']==concurrent[1]['payment']
+    assert live()['reconciliation']['difference']==baseline['reconciliation']['difference']
     Api().call(SALES+'/pending-takeouts',expected=(401,403))
     front.call('/allo/stores/99999/sales/pending-takeouts',expected=(403,404))
     return {'result':'PASS','orders':[dine,zero,pickup,carry,unpaid,night,refund],'report_id':frozen['report_id'],'checks':[
         'partial and full coupon','stale amount rollback','duplicate and competing Pads','correct method','pickup without redispatch',
-        'refund register','overnight pickup','dated zero-to-cash balance, correction and refund','daily and frozen receipt','historical isolation','unauthenticated/foreign store denied']}
+        'refund register','overnight pickup','dated zero-to-cash balance, correction and refund','daily and frozen receipt','historical isolation','unauthenticated/foreign store denied',
+        'cash & card corrections, zero and restore, coupon replacement, item discount, pending and refund exclusions',
+        'legacy and new Pad pickup race, stale payment guard, concurrent retry, live analytics, final receipt, original snapshot preserved']}
 if __name__=='__main__':
     print(json.dumps(json_safe(main()),ensure_ascii=False))
