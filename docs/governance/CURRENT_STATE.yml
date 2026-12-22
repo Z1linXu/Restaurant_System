@@ -1,5 +1,5 @@
 schema_version: 1
-updated_at: 2026-12-19
+updated_at: 2026-12-22
 
 repository:
   ref: origin/main
@@ -10,18 +10,18 @@ repository:
 phase:
   current: PHASE_6
   package: ALLO_RECONCILIATION_20261219
-  status: EXACT_RECONCILIATION_BATCH_READY_FOR_OWNER
+  status: EXACT_CASH_ROUNDING_AND_RECONCILIATION_BATCH_READY_FOR_OWNER
   next_phase_authorized: false
-  authorization: OWNER_20261219_PAST_ORDER_SYNC_KEEP_FINISH_ALLO_ONLY
+  authorization: OWNER_20261222_ADD_CASH_ROUNDING_TO_ALLO_PAST_ORDER_SYNC_1_5_0
   implementation_base_sha: 0be49486449a6edb29c2e08fac7e68e0c49fb52f
   target: https://pos.allonouilles.com
   production_mutation_authorized: false
-  production_exact_batch_sha: 1b360359e578469238a7970472d3d56720d9518b
+  production_exact_batch_sha: 69cc48e99b468c999cc598f71625867d56e54ba7
   production_batch_review: AGENT6_REVIEW_AND_REREVIEW_PASS
   production_authorized_target_only: ALLO_43_166_242_250_STORE1_ORG1
   staging_mutation_authorized: false
   protected_printing_core_mutation_authorized: false
-  tracker: ../commercialization/merchants/allo-nouille/RECONCILIATION_RELEASE_20261219.md
+  tracker: ../commercialization/merchants/allo-nouille/CASH_ROUNDING_RELEASE_20261222.md
 
 allo_production:
   canonical_url: https://pos.allonouilles.com
@@ -454,7 +454,7 @@ allo_android:
 
 gate:
   type: OWNER
-  next_action: OWNER_APPROVE_EXACT_ALLO_RECONCILIATION_BATCH
+  next_action: OWNER_APPROVE_EXACT_ALLO_CASH_ROUNDING_AND_RECONCILIATION_BATCH
 
 authorization:
   dining_table_soft_delete: OWNER_20261024_ALL_STORE_IS_ACTIVE_SOFT_DELETE_ACTIVE_ORDER_GUARD_CACHE_AND_NEW_ORDER_BLOCK_IMPLEMENT_TEST_REVIEW_MERGE_STAGING_DIRECT_PRODUCTION_PRESERVE_HISTORY_AB_SPLIT_LABELS_PRINTING_AND_UBER_NO_REAL_TEST_ORDERS
@@ -483,7 +483,7 @@ authorization:
   staging: OWNER_AUTHORIZED_ENDPOINT_POLICY_TEST_REVIEW_MERGE_STAGING_CONFIG_AND_CONFIRMED_STORE18_BINDINGS_NO_PHYSICAL_PRINT
   staging_https_phase_1: OWNER_AUTHORIZED_INGRESS_TLS_FORWARDING_AGENT6_PR_MERGE_COMPLETE
   production: NONE
-  allo_production: PREPARED_EXACT_RECONCILIATION_BATCH_AWAITING_OWNER
+  allo_production: PREPARED_EXACT_CASH_ROUNDING_AND_RECONCILIATION_V50_BATCH_AWAITING_OWNER
 
 stop:
-  marker: ALLO_RECONCILIATION_READY_NOT_ACTIVATED
+  marker: ALLO_CASH_ROUNDING_READY_NOT_ACTIVATED
