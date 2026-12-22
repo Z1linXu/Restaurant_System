@@ -3,7 +3,7 @@ import { useLocale } from '../../i18n/useLocale'
 import { withMenuCode } from '../../utils/menuCode'
 import { AdjustmentHistory, AlloOrderItems, OrderAmounts } from './AlloOrderDetails'
 import {
-  actionLabel, money, notifySalesChanged, salesApi,
+  actionLabel, money, signedMoney, notifySalesChanged, salesApi,
   type Adjustment, type AdjustmentPreview, type FinancialDetail, type FinancialItem,
   type FinancialOption, type Preset, type PresetDraft,
 } from './alloSalesService'
@@ -226,9 +226,10 @@ export function AlloOrderActions({ store, id, onClose, onChanged }: {
                 {pending.sync_tender ? (
                   <div className="mt-2 rounded-xl bg-white p-3">
                     <p className="text-lg font-bold">同步更正{detail.payment?.method === 'CARD' ? '刷卡' : '现金'}登记 · {money(pending.before.collected)} → {money(pending.after.collected)}</p>
+                    {detail.payment?.method === 'CASH' && <p>现金取整 {signedMoney(pending.after.collected - pending.after.total)}</p>}
                     <p>按顾客实际支付金额确认。仅更正 POS 记录，不会扣款或退款。</p>
                   </div>
-                ) : detail.payment?.method && pending.after.total !== pending.after.collected ? (
+                ) : detail.payment?.method && (pending.payment_due ?? pending.after.total) !== pending.after.collected ? (
                   <p className="mt-2 font-bold">原收款登记保留。请核对实际退款或补收。</p>
                 ) : null}
                 {pending.items.map((row, index) => (

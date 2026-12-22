@@ -153,6 +153,8 @@ public class AlloSalesReportService {
             b.append("Payment Summary / 收款汇总\n");
             b.append("Card / 刷卡: ").append(p.get("card_count")).append(" / $").append(reportMoney(p,"card_amount")).append('\n');
             b.append("Cash / 现金: ").append(p.get("cash_count")).append(" / $").append(reportMoney(p,"cash_amount")).append('\n');
+            if (p.containsKey("cash_rounding"))
+                b.append("Cash rounding / 现金取整: $").append(reportMoney(p,"cash_rounding")).append('\n');
             b.append("Amount Collected: $").append(d.get("collected")).append("\n收款为含税净额，已扣退款，不含小费\n");
             for (String tender : List.of("card","cash")) {
                 if (p.get(tender+"_refund_count") instanceof Number count && count.longValue()>0)
@@ -175,6 +177,9 @@ public class AlloSalesReportService {
                     .append(row.get(eventToday ? "sale_date" : "event_date")).append(' ')
                     .append(location(row)).append(" $").append(reportMoney(row,"amount")).append('\n');
             }
+            if (r.containsKey("sale_rounding") && d.get("payments") instanceof Map<?,?> p &&
+                    !reportMoney(r,"sale_rounding").equals(reportMoney(p,"cash_rounding")))
+                b.append("本日销售取整: $").append(reportMoney(r,"sale_rounding")).append('\n');
             b.append("当日应收净额: $").append(reportMoney(r,"expected"))
                 .append("\n登记实收: $").append(d.get("collected"))
                 .append("\n实收减应收: $").append(reportMoney(r,"difference")).append('\n');

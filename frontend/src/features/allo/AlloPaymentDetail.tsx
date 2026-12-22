@@ -2,7 +2,7 @@ import {useLayoutEffect, useRef, useState} from 'react'
 import {reprintOrderReceipt} from '../../services/orderService'
 import {followReprint,printResultMessage,reprintErrorMessage} from '../../services/manualReprintService'
 import {useLocale} from '../../i18n/useLocale'
-import {money,notifySalesChanged,salesApi,type CheckoutRequest,type FinancialDetail,type Tender} from './alloSalesService'
+import {money,signedMoney,notifySalesChanged,salesApi,type CheckoutRequest,type FinancialDetail,type Tender} from './alloSalesService'
 
 export function AlloPaymentDetail({detail,store,onChanged}: {detail:FinancialDetail;store?:number;onChanged?:(d:FinancialDetail)=>void}) {
   const {label,locale}=useLocale()
@@ -26,7 +26,7 @@ export function AlloPaymentDetail({detail,store,onChanged}: {detail:FinancialDet
   const word=(zh:string,en:string,fr:string)=>label({zh,en,fr})
   const name=(method:Tender)=>method==='CARD'?word('刷卡','Card','Carte'):method==='CASH'?word('现金','Cash','Comptant'):word('零元结清','Zero balance','Solde nul')
   if (!payment.method) return <p>{word('收款待登记','Payment pending','Paiement en attente')}</p>
-  const difference=Math.round((detail.amounts.total-payment.received)*100)/100
+  const difference=Math.round(((detail.payment_due ?? detail.amounts.total)-payment.received)*100)/100
   const time=(date:string)=>new Date(date).toLocaleString(locale,{timeZone:'America/Toronto'})
   async function change(action:'CORRECT'|'BALANCE',method:Tender) {
     if (!store || !onChanged || inFlight.current || !payment) return
@@ -64,6 +64,9 @@ export function AlloPaymentDetail({detail,store,onChanged}: {detail:FinancialDet
   const style='min-h-11 rounded-xl border bg-white px-3 font-bold disabled:opacity-50'
   return <section className="space-y-2 rounded-2xl bg-stone-50 p-4">
     <h3 className="text-lg font-black">{name(payment.method)} · {money(payment.received)}</h3>
+    {payment.method==='CASH' && payment.cash_rounding != null && (
+      <p>{word('现金取整','Cash rounding','Arrondi en espèces')} {signedMoney(payment.cash_rounding)}</p>
+    )}
     <p>{payment.paid_at && time(payment.paid_at)} · {payment.actor_name}</p>
     {editable && detail.order.status==='completed' && difference===0 &&
       <button type="button" className={style} disabled={busy} onClick={()=>void printFinal()}>
@@ -74,7 +77,9 @@ export function AlloPaymentDetail({detail,store,onChanged}: {detail:FinancialDet
       onClick={()=>void change('CORRECT',other)}>{word('更正为','Correct to','Corriger pour')} {name(other)}</button>}
     {difference!==0 && <div><p>{difference<0?word('待退款','Refund due','À rembourser'):word('待补收','Balance due','À percevoir')} {money(Math.abs(difference))}</p>
       {editable && (payment.method==='ZERO'?['CARD','CASH'] as const:[payment.method]).map(method=><button className={style} disabled={busy} key={method}
-        onClick={()=>void change('BALANCE',method)}>{name(method)} · {difference<0?word('已实际退款','Refund given','Remboursement effectué'):word('已收到差额','Balance received','Solde perçu')}</button>)}
+        onClick={()=>void change('BALANCE',method)}>{name(method)} · {difference<0?word('已实际退款','Refund given','Remboursement effectué'):word('已收到差额','Balance received','Solde perçu')}
+          {' '}{money(payment.method==='ZERO' && method==='CASH' ? detail.cash_total ?? Math.abs(difference) : Math.abs(difference))}
+        </button>)}
     </div>}
     {!!detail.payment_history && detail.payment_history.length>1 && <details><summary>{word('收款记录','Payment history','Historique des paiements')}</summary>
       {detail.payment_history.map((e,i)=><p key={i}>{time(e.recorded_at)} · {e.actor_name} · {e.action==='AMEND' ? word('折扣同步更正','Discount correction','Correction de remise') : e.action==='CORRECT' ? word('更换方式','Tender change','Changement de mode') : e.action==='BALANCE' ? word('实际收退','Payment adjustment','Ajustement') : word('登记','Settled','Enregistré')} · {name(e.method)} · Card {money(e.card_delta)} / Cash {money(e.cash_delta)}</p>)}

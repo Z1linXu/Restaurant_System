@@ -91,6 +91,8 @@ export interface FinancialDetail {
   business_date: string
   adjustments: Ledger[]
   printing_notice: string
+  cash_total?: number
+  payment_due?: number
   payment?: CheckoutPayment | null
   payment_history?: PaymentEvent[]
   can_correct_payment?: boolean
@@ -98,6 +100,7 @@ export interface FinancialDetail {
 
 export type Tender = 'CARD' | 'CASH' | 'ZERO'
 export interface CheckoutPayment {
+  cash_rounding?: number | null
   method: Tender | null
   received: number
   payment_date: string | null
@@ -114,6 +117,7 @@ export interface PaymentEvent {
   actor_name: string
   card_delta: number
   cash_delta: number
+  rounding_delta?: number
 }
 export interface Outstanding {
   id: number
@@ -136,6 +140,7 @@ export interface CheckoutRequest {
 export interface PaymentSummary {
   card_count: number; card_amount: number
   cash_count: number; cash_amount: number
+  cash_rounding?: number
   card_refund_count?:number; card_refunded?:number
   cash_refund_count?:number; cash_refunded?:number
   zero_count: number; coupon_count: number; coupon_amount: number
@@ -158,6 +163,7 @@ export interface Adjustment {
 }
 
 export interface AdjustmentPreview {
+  payment_due?: number
   sync_tender?: boolean
   before: Amounts
   after: Amounts
@@ -185,6 +191,7 @@ export interface Preset {
 export type PresetDraft = Omit<Preset, 'id' | 'revision'> & Partial<Pick<Preset, 'id' | 'revision'>>
 
 export interface Reconciliation {
+  sale_rounding?: number
   expected: number
   difference: number
   incoming: number
@@ -244,6 +251,7 @@ export const salesApi = <T,>(store: number, path: string, body?: unknown) =>
     body: JSON.stringify(body),
   })
 
+export const signedMoney = (n: number) => (n < 0 ? '−' : n > 0 ? '+' : '') + money(Math.abs(n))
 export const money = (n: unknown) => `$${Number(n ?? 0).toFixed(2)}`
 export const notifySalesChanged = () => window.dispatchEvent(new Event('allo-sales-changed'))
 

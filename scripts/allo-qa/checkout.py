@@ -14,7 +14,7 @@ def main():
     cfg = runtime.config()
     assert runtime.sql(cfg,"select count(*) from stores where id=1 and name='SYNTHETIC Allo QA' and printing_mode='MOCK'")=='1'
     assert runtime.sql(cfg,"select count(*) from printer_configs where printer_type<>'MOCK' or ip_address is not null")=='0'
-    assert runtime.sql(cfg,"select max(version::int) from flyway_schema_history where success")=='49'
+    assert runtime.sql(cfg,"select max(version::int) from flyway_schema_history where success")=='50'
     front = login(cfg,cfg['frontdesk_username'],'frontdesk_password')
     owner = login(cfg,'allo_owner','owner_password')
     sku = next(i for c in owner.call('/menu/catalog?store_id=1')['categories'] for i in c['items'] if i['sku']=='AN_C1')
@@ -48,7 +48,7 @@ def main():
     path=f'{SALES}/orders/{dine}'
     r=intent(dine,coupon=five)
     quote=post(dine,r,suffix='/preview')
-    assert quote['total']==Decimal('14.94') and detail(dine)['order']['discount_coupon_id'] is None
+    assert quote['cash_total']==Decimal('14.95') and quote['total']==Decimal('14.94') and detail(dine)['order']['discount_coupon_id'] is None
     post(dine,r,(409,))
     assert detail(dine)['order']['discount_coupon_id'] is None and detail(dine)['payment']['method'] is None
     r['expected_total']=str(quote['total'])
@@ -59,6 +59,7 @@ def main():
     post(dine,{**r,'method':'CASH'},(409,))
     post(dine,{**r,'request_key':secrets.token_hex(16)},(409,))
     corrected=post(dine,intent(dine,'CASH','CORRECT'))
+    assert corrected['payment']['received']==quote['cash_total'] and corrected['payment']['cash_rounding']==Decimal('0.01')
     assert corrected['payment']['method']=='CASH' and len(corrected['payment_history'])==2
     assert corrected['payment_history'][-1]['card_delta']==-quote['total']
     zero=make(True); assert zero in pend()
@@ -90,7 +91,8 @@ def main():
     assert post(carry,rc)['payment']['payment_date']==front.call(SALES+'/overview')['business_date']
     unpaid=make(True); assert unpaid in pend()
     after=summary()
-    assert after['cash_amount']-initial['cash_amount']==quote['total']
+    assert after['cash_amount']-initial['cash_amount']==quote['cash_total']
+    assert after['cash_rounding']-initial['cash_rounding']==Decimal('0.01')
     assert after['card_amount']-initial['card_amount']==quote['total']
     assert after['zero_count']-initial['zero_count']==1 and after['coupon_count']-initial['coupon_count']==3
     frozen=front.call(SALES+'/reports','POST',{})
@@ -129,7 +131,7 @@ def main():
     assert today_after['card_count']==today_before['card_count'] and today_after['card_refund_count']==today_before['card_refund_count']+1
     assert today_after['card_refunded']-today_before['card_refunded']==collected['payment']['received']
     assert today_after['card_amount']-today_before['card_amount']==-collected['payment']['received']
-    assert today_after['cash_amount']-today_before['cash_amount']==collected['payment']['received']
+    assert today_after['cash_amount']-today_before['cash_amount']==collected['cash_total']
     def edit_request(i,action,**kw):
         d=detail(i)
         return {'action':action,'expected_revision':d['order']['current_revision'],
@@ -198,10 +200,21 @@ def main():
     snap=live()
     rc=edit_request(cash,'DISCOUNT',**ten)
     current=edit(cash,rc)
-    assert current['payment']['received']==Decimal('41.36') and current['payment_history'][-1]['cash_delta']==Decimal('-11.49')
-    assert live()['payments']['cash_amount']-snap['payments']['cash_amount']==Decimal('-11.49')
+    assert current['amounts']['total']==Decimal('41.36') and current['payment']['received']==Decimal('41.35')
+    assert current['payment']['cash_rounding']==current['payment_history'][-1]['rounding_delta']==Decimal('-0.01')
+    assert current['payment_history'][-1]['cash_delta']==Decimal('-11.50')
+    assert current['payment_due']==current['payment']['received'] and cash not in [o['id'] for o in overview()['reconciliation']['open']]
+    assert edit(cash,rc)['payment']==current['payment']
+    ticket=front.call(f'/orders/{cash}/reprint','POST',{'receipt_type':'FRONTDESK_RECEIPT','idempotency_key':secrets.token_hex(16)})['rendered_text_snapshot']
+    assert '$41.36' in ticket and 'Cash rounding: $-0.01' in ticket and 'Cash paid: $41.35' in ticket
+    daily=front.call(SALES+'/reports','POST',{})
+    assert '现金取整' in daily['rendered_text']
+    assert daily['payments']['cash_rounding']-snap['payments']['cash_rounding']==Decimal('-0.01')
+    assert live()['payments']['cash_amount']-snap['payments']['cash_amount']==Decimal('-11.50')
     stale=edit_request(cash,'REMOVE_DISCOUNT')
-    post(cash,intent(cash,'CARD','CORRECT'))
+    card_again=post(cash,intent(cash,'CARD','CORRECT'))
+    assert card_again['payment']['received']==Decimal('41.36') and card_again['payment']['cash_rounding'] is None
+    assert card_again['payment_history'][-1]['rounding_delta']==Decimal('0.01')
     edit(cash,stale,(409,))
     cleared=edit(cash,edit_request(cash,'REMOVE_DISCOUNT'))
     assert cleared['payment']['method']=='CARD' and cleared['payment']['received']==Decimal('52.85')
@@ -244,10 +257,76 @@ def main():
         concurrent=list(pool.map(lambda _:edit(race,rr),range(2)))
     assert len(detail(race)['payment_history'])==2 and concurrent[0]['payment']==concurrent[1]['payment']
     assert live()['reconciliation']['difference']==baseline['reconciliation']['difference']
+    # Cash is rounded per complete bill. Switching methods and replacing a coupon
+    # preserve the unrounded order and net ledger totals, including across dates.
+    cash_base=live()
+    coin=make(True,[line('C2',2)])
+    coin_jobs=jobs(coin)
+    original_cash=intent(coin,'CASH')
+    wrong={**original_cash,'expected_total':'39.05'}
+    post(coin,wrong,(409,))
+    assert detail(coin)['payment']['method'] is None
+    first=post(coin,original_cash)
+    assert first['payment']['received']==Decimal('39.05') and first['payment']['cash_rounding']==Decimal('-0.02')
+    assert post(coin,original_cash)['payment']==first['payment']
+    assert live()['reconciliation']['difference']==cash_base['reconciliation']['difference']
+    req=edit_request(coin,'DISCOUNT',**fifty)
+    preview=edit(coin,req,preview=True)
+    assert preview['sync_tender'] and preview['after']['total']==Decimal('19.53') and preview['after']['collected']==Decimal('19.55')
+    change=edit(coin,req)
+    assert change['payment']['received']==Decimal('19.55') and change['payment_history'][-1]['rounding_delta']==Decimal('0.04')
+    assert change['payment']['cash_rounding']==Decimal('0.02')
+    assert edit(coin,edit_request(coin,'APPLY_COUPON',coupon=free))['payment']['received']==0
+    restored_cash=edit(coin,edit_request(coin,'REMOVE_COUPON'))
+    assert restored_cash['payment']['received']==Decimal('39.05') and restored_cash['payment']['method']=='CASH'
+    assert jobs(coin)==coin_jobs
+    actual_before=summary()
+    old_cash=edit(coin,edit_request(coin,'VOID_ORDER'))
+    assert old_cash['payment']['received']==Decimal('39.05') and old_cash['payment_due']==0
+    assert live()['reconciliation']['difference']-cash_base['reconciliation']['difference']==Decimal('39.05')
+    post(coin,intent(coin,'CASH','BALANCE'))
+    assert summary()['cash_refunded']-actual_before['cash_refunded']==Decimal('39.05')
+    assert summary()['cash_rounding']==cash_base['payments']['cash_rounding']
+    assert live()['reconciliation']['difference']==cash_base['reconciliation']['difference']
+    across=make(True,[line('C2',2)])
+    runtime.sql(cfg,f"update orders set submitted_at=submitted_at-interval '1 day' where id={across} and pickup_no like 'QA-%' and store_id=1 returning id")
+    old_day=lambda: front.call(SALES+'/overview?date='+str(yesterday))
+    prior_rec=old_day()['reconciliation']
+    prior_due=prior_rec['difference']
+    paid_next=post(across,intent(across,'CASH'))
+    assert paid_next['payment']['received']==Decimal('39.05')
+    assert live()['reconciliation']['difference']==cash_base['reconciliation']['difference']
+    assert old_day()['reconciliation']['difference']-prior_due==Decimal('39.07')
+    assert old_day()['reconciliation']['sale_rounding']-prior_rec['sale_rounding']==Decimal('-0.02')
+    assert summary()['cash_rounding']-cash_base['payments']['cash_rounding']==Decimal('-0.02')
+    def fixed(amount):
+        return dict(discount_type='AMOUNT',discount_value=amount,discount_name='QA exact price')
+    same=make(True,[line('C2')])
+    edit(same,edit_request(same,'DISCOUNT',**fixed('8.02')))
+    original=post(same,intent(same,'CASH'))
+    assert original['amounts']['total']==Decimal('10.31') and original['payment']['received']==Decimal('10.30')
+    change=edit_request(same,'DISCOUNT',**fixed('8.04'))
+    del change['expected_payment_version']
+    assert not edit(same,change,preview=True)['sync_tender']
+    same_cash=edit(same,change)
+    assert same_cash['amounts']['total']==Decimal('10.29') and same_cash['payment']['received']==Decimal('10.30')
+    assert same_cash['payment']['cash_rounding']==Decimal('0.01')
+    assert same_cash['payment_history'][-1]['cash_delta']==0 and same_cash['payment_history'][-1]['rounding_delta']==Decimal('0.02')
+    assert post(same,intent(same,'CARD','CORRECT'))['payment']['received']==Decimal('10.29')
+    small=make(True,[line('C2')])
+    edit(small,edit_request(small,'DISCOUNT',**fixed('16.98')))
+    before_small=summary()
+    paid_small=post(small,intent(small,'CASH'))
+    assert paid_small['amounts']['total']==Decimal('0.01') and paid_small['payment']['received']==0
+    assert paid_small['can_correct_payment'] and summary()['cash_count']==before_small['cash_count']+1
+    edit(small,edit_request(small,'DISCOUNT',**fixed('16.97')))
+    assert summary()['zero_count']==before_small['zero_count'] and summary()['cash_count']==before_small['cash_count']+1
+    assert post(small,intent(small,'CARD','CORRECT'))['payment']['received']==Decimal('0.02')
+    assert live()['reconciliation']['difference']==cash_base['reconciliation']['difference']
     Api().call(SALES+'/pending-takeouts',expected=(401,403))
     front.call('/allo/stores/99999/sales/pending-takeouts',expected=(403,404))
     return {'result':'PASS','orders':[dine,zero,pickup,carry,unpaid,night,refund],'report_id':frozen['report_id'],'checks':[
-        'partial and full coupon','stale amount rollback','duplicate and competing Pads','correct method','pickup without redispatch',
+        'per-order cash rounding, signed deltas, cash receipt, cash void and refund, cash next-day pickup', 'partial and full coupon','stale amount rollback','duplicate and competing Pads','correct method','pickup without redispatch',
         'refund register','overnight pickup','dated zero-to-cash balance, correction and refund','daily and frozen receipt','historical isolation','unauthenticated/foreign store denied',
         'cash & card corrections, zero and restore, coupon replacement, item discount, pending and refund exclusions',
         'legacy and new Pad pickup race, stale payment guard, concurrent retry, live analytics, final receipt, original snapshot preserved']}

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useCurrentStore } from '../store/useStoreContext'
-import { salesApi, money, type Overview } from './alloSalesService'
+import { salesApi, money, signedMoney, type Overview } from './alloSalesService'
 import { AlloOrderActions } from './AlloOrderActions'
 import { AdjustmentHistory } from './AlloOrderDetails'
 import { AlloRecentOrders } from './AlloRecentOrders'
@@ -159,6 +159,8 @@ function DailyOverview({ store, onHistory }: { store: number; onHistory: () => v
                 {check.difference!==0 && ' '+money(Math.abs(check.difference))}
               </strong>
             </div>
+            {check.sale_rounding != null && check.sale_rounding !== report.payments?.cash_rounding &&
+              <p>本日销售取整 {signedMoney(check.sale_rounding)} · 依订单日期计算</p>}
             <p>当日应收净额 {money(check.expected)}　登记实收 {money(report.collected)}</p>
             {(report.payments?.legacy_count ?? 0)>0 && <p>旧单未记录收款方式，已从当日应收净额中剔除。</p>}
             {check.transfers.length>0 && <div className="rounded-xl bg-stone-50 p-3">
@@ -190,6 +192,7 @@ function DailyOverview({ store, onHistory }: { store: number; onHistory: () => v
             <h2 className="text-xl font-black">Payment Summary / 收款汇总</h2>
             <p>Card / 刷卡 · {report.payments.card_count} 单 · {money(report.payments.card_amount)}</p>
             <p>Cash / 现金 · {report.payments.cash_count} 单 · {money(report.payments.cash_amount)}</p>
+            {report.payments.cash_rounding != null && <p>现金取整 {signedMoney(report.payments.cash_rounding)} · 已计入现金实收</p>}
             {!!report.payments.card_refund_count && <p>其中刷卡退款 · {report.payments.card_refund_count} 笔 · {money(report.payments.card_refunded ?? 0)}</p>}
             {!!report.payments.cash_refund_count && <p>其中现金退款 · {report.payments.cash_refund_count} 笔 · {money(report.payments.cash_refunded ?? 0)}</p>}
             {report.coupon_discount == null && <p>Coupon / 优惠 · {report.payments.coupon_count} 单 · {money(report.payments.coupon_amount)}</p>}

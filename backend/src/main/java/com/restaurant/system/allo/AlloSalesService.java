@@ -191,12 +191,14 @@ public class AlloSalesService {
         var payment = checkoutLedger.payment(id);
         result.put("payment", payment);
         result.put("payment_history", payment != null && payment.get("method") != null ? checkoutLedger.history(id) : List.of());
-        result.put("can_correct_payment", payment != null && ((BigDecimal)payment.get("received")).signum()>0
+        result.put("can_correct_payment", payment != null && AlloMoney.originalAmount(payment).signum()>0
             && today(o.store_id).toString().equals(Objects.toString(payment.get("first_received_on"),"")));
         var amounts = cancelled ? AlloMoney.calculate(BigDecimal.ZERO, null, null, false) : AlloMoney.determined(o);
         var itemDiscount = cancelled ? AlloMoney.cents(null) : itemDiscountTotal(lines, byItem);
         if (payment != null) amounts = withReceived(amounts,payment);
         result.put("amounts", amounts);
+        result.put("cash_total", AlloMoney.cashTotal(amounts.total()));
+        result.put("payment_due", AlloMoney.registeredDue(amounts.total(),payment));
         result.put("item_discount_amount", itemDiscount);
         result.put("order_discount_amount", amounts.discount().subtract(itemDiscount));
         result.put("items", lines.stream().map(i -> itemDetail(i, byItem.getOrDefault(i.id, List.of()), cancelled)).toList());
@@ -249,13 +251,7 @@ public class AlloSalesService {
         // order-only semantics even if another Pad collected a pending pickup in between.
         boolean sync = !checkout && r.expected_payment_version()!=null && r.action()!=null && PRICE_EDITS.contains(r.action()) && "completed".equals(o.status)
             && payment != null && ("CARD".equals(payment.get("method")) || "CASH".equals(payment.get("method")))
-            && before.collected().compareTo(before.total())==0 && !checkoutLedger.hasBalanceEvent(id);
-        if (sync) {
-            var capability = com.restaurant.system.common.auth.Capability.ORDER_COMPLETE;
-            auth.requireForStore(o.store_id, capability);
-            auth.requireOrder(id, capability);
-            modules.requireOperationalCapability(o.store_id, com.restaurant.system.modules.ModuleKeys.ORDERING_POS);
-        }
+            && before.collected().compareTo(AlloMoney.registeredDue(before.total(),payment))==0 && !checkoutLedger.hasBalanceEvent(id);
         List<OrderItem> lines = items.findAllByOrderId(id);
         List<OrderItemOption> choices = loadOptions(lines);
         if (preview) {
@@ -321,17 +317,34 @@ public class AlloSalesService {
         else throw new BusinessException("ADJUSTMENT_ACTION_INVALID");
         recalculate(o, lines, byItem);
         o.current_revision=(o.current_revision==null?0:o.current_revision)+1;o.updated_at=LocalDateTime.now();
-        var after=sync ? AlloMoney.determined(o) : withReceived(AlloMoney.determined(o),payment);
+        var after=withReceived(AlloMoney.determined(o),payment);
+        if (sync) {
+            after = new AlloMoney.Amounts(after.gross(),after.discount(),after.net(),after.tax(),after.total(),
+                AlloMoney.tenderTotal(after.total(),(String)payment.get("method")));
+        }
+        // A new price can still settle to the exact same nickel after a refund or
+        // a legacy order-only edit. Update the attribution without moving any cash.
+        var afterDue = sync ? after.collected() : AlloMoney.registeredDue(after.total(),payment);
+        boolean roundingOnly = !sync && !checkout && payment != null && payment.get("cash_rounding")!=null
+            && "CASH".equals(payment.get("method")) && after.collected().compareTo(afterDue)==0
+            && AlloMoney.originalAmount(payment).compareTo(after.total())!=0;
+        if (sync || roundingOnly) {
+            var capability = com.restaurant.system.common.auth.Capability.ORDER_COMPLETE;
+            auth.requireForStore(o.store_id, capability);
+            auth.requireOrder(id, capability);
+            modules.requireOperationalCapability(o.store_id, com.restaurant.system.modules.ModuleKeys.ORDERING_POS);
+        }
         var itemDiscountAfter = itemDiscountTotal(lines, byItem);
         if (preview) return Map.of("before", before, "after", after, "items", changes, "sync_tender",sync,
+            "payment_due",afterDue,
             "item_discount_before", itemDiscountBefore, "item_discount_after", itemDiscountAfter,
             "discount_name", Objects.toString(o.discount_name, ""));
         items.saveAll(lines);
         if (!modifiedAddons.isEmpty()) options.saveAll(modifiedAddons);
         orders.saveAndFlush(o);
-        if (sync) {
+        if (sync || roundingOnly) {
             BigDecimal couponAmount = o.discount_coupon_id == null ? BigDecimal.ZERO : after.discount().subtract(itemDiscountAfter);
-            checkoutLedger.correctDiscount(id, payment, after.total(), couponAmount,
+            checkoutLedger.correctDiscount(id, payment, after.total(), after.collected(), couponAmount,
                 o.discount_coupon_id == null ? null : o.discount_name, hash, actorId, actorName);
         }
         // Mandatory transaction ledger: an insert failure rolls back all item and money writes.
@@ -350,7 +363,9 @@ public class AlloSalesService {
         return new AlloMoney.Amounts(m.gross(),m.discount(),m.net(),m.tax(),m.total(),(BigDecimal)payment.get("received"));
     }
     private Map<String,Object> financialSnapshot(Order o, BigDecimal itemDiscount) {
-        var m=withReceived(AlloMoney.determined(o),checkoutLedger.payment(o.id));var snapshot=new LinkedHashMap<String,Object>();
+        var payment=checkoutLedger.payment(o.id);
+        var m=withReceived(AlloMoney.determined(o),payment);var snapshot=new LinkedHashMap<String,Object>();
+        if (payment!=null) snapshot.put("cash_rounding",payment.get("cash_rounding"));
         snapshot.put("gross",m.gross());snapshot.put("discount",m.discount());snapshot.put("net",m.net());snapshot.put("tax",m.tax());snapshot.put("total",m.total());snapshot.put("collected",m.collected());
         var rule=new LinkedHashMap<String,Object>();rule.put("type",o.discount_type);rule.put("value",o.discount_value);rule.put("name",o.discount_name);
         rule.put("coupon_id", o.discount_coupon_id);

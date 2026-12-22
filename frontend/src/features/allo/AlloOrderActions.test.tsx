@@ -2,6 +2,7 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { appI18n } from '../../i18n/engine'
 import { AlloOrderActions } from './AlloOrderActions'
+import { AlloCheckout } from './AlloCheckout'
 import { AlloPaymentDetail } from './AlloPaymentDetail'
 import { salesApi, type Adjustment, type FinancialDetail } from './alloSalesService'
 
@@ -129,4 +130,31 @@ it.each([['CARD', '刷卡'], ['CASH', '现金']] as const)('shows the %s correct
   await click('确认执行')
   expect(salesApi).toHaveBeenCalledWith(1,'/orders/1/adjustments',preview)
   expect(vi.mocked(salesApi).mock.calls.some(([,path])=>path.endsWith('/checkout'))).toBe(false)
+})
+
+it('shows a rounded cash payment as settled with the final receipt available', async () => {
+  const settled:FinancialDetail = {...detail, payment_due:55.20, cash_total:55.20,
+    payment:{method:'CASH',received:55.20,cash_rounding:0.01,paid_at:null,payment_date:null,actor_name:null,coupon_amount:0,coupon_name:null,version:1}}
+  await act(async () => { renderer=create(<AlloPaymentDetail detail={settled} store={1} onChanged={vi.fn()}/>) })
+  const json=JSON.stringify(renderer!.toJSON())
+  expect(json).toContain('Cash rounding')
+  expect(json).toContain('+$0.01')
+  expect(json).toContain('Print final receipt')
+  expect(json).not.toContain('Refund due')
+  expect(json).not.toContain('Balance due')
+})
+
+it('quotes cash and card separately and submits the exact order total once', async () => {
+  const pending={...detail, cash_total:55.20, payment:null}
+  vi.mocked(salesApi).mockResolvedValueOnce(pending).mockResolvedValueOnce([]).mockResolvedValueOnce(pending)
+  const paid=vi.fn()
+  await act(async () => { renderer=create(<AlloCheckout store={1} target={{id:1,label:'QA',pickup:true}} onClose={vi.fn()} onPaid={paid}/>) })
+  const buttons=renderer!.root.findAllByType('button')
+  const cash=buttons.find(b=>b.children[0]==='Paid in cash')!
+  const card=buttons.find(b=>b.children[0]==='Paid by card')!
+  expect(cash.findByType('span').children).toEqual(['$55.20'])
+  expect(card.findByType('span').children).toEqual(['$55.19'])
+  await act(async () => { cash.props.onClick();cash.props.onClick() })
+  expect(paid).toHaveBeenCalledTimes(1)
+  expect(salesApi).toHaveBeenLastCalledWith(1,'/orders/1/checkout',expect.objectContaining({expected_total:55.19,method:'CASH'}))
 })
