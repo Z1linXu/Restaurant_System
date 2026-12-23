@@ -196,6 +196,11 @@ public class FrontdeskReceiptRenderer implements ReceiptRenderer {
         }
         appendSizedLine(builder, (presentation == null ? "Tax" : presentation.label(frozenUpdate ? "update_tax" : "tax")) + " (" + TaxCalculator.TAX_RATE_LABEL + "): " + formatMoney(tax));
         appendSizedLine(builder, (presentation == null ? "Total" : presentation.label("total")) + ": " + formatMoney(total));
+        if (request.allo_current && !updateTicket && request.allo_cash_received != null
+                && request.allo_cash_rounding != null && AlloMoney.cashTotal(total).compareTo(request.allo_cash_received)==0) {
+            appendSizedLine(builder, "Cash rounding: " + formatMoney(request.allo_cash_received.subtract(total)));
+            appendSizedLine(builder, "Cash paid: " + formatMoney(request.allo_cash_received));
+        }
         appendSizedLine(builder, "--------------------------------");
         if (order.submitted_at != null) {
             appendSizedLine(builder, (presentation == null ? "Submitted" : presentation.label("submitted")) + ": " + order.submitted_at.format(TIME_FORMATTER));

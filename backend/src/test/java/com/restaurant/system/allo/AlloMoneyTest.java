@@ -6,6 +6,17 @@ import java.math.BigDecimal;
 import com.restaurant.system.order.entity.*;
 import static org.junit.jupiter.api.Assertions.*;
 class AlloMoneyTest {
+ @ParameterizedTest
+ @CsvSource({"10.30,10.30","10.31,10.30","10.32,10.30","10.33,10.35","10.34,10.35",
+     "10.35,10.35","10.36,10.35","10.37,10.35","10.38,10.40","10.39,10.40",
+     "10.98,11.00","10.99,11.00","0.00,0.00","0.01,0.00","0.02,0.00","0.03,0.05"})
+ void roundsOnlyTheCashTender(BigDecimal raw, BigDecimal expected) {
+  assertEquals(expected,AlloMoney.tenderTotal(raw,"CASH"));
+  assertEquals(raw,AlloMoney.tenderTotal(raw,"CARD"));
+  assertEquals(raw,AlloMoney.registeredDue(raw,java.util.Map.of("method","CASH")));
+  assertEquals(expected,AlloMoney.registeredDue(raw,java.util.Map.of("method","CASH","cash_rounding",BigDecimal.ZERO)));
+ }
+
  @Test void standaloneAddonVoidRetainsOriginalPricesAndUsesActualRemainingPortions() {
   var item = new OrderItem();
   item.id = 1L;

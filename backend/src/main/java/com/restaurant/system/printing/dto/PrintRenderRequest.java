@@ -12,6 +12,8 @@ import java.util.List;
 public class PrintRenderRequest {
 
     public boolean allo_current;
+    public java.math.BigDecimal allo_cash_rounding;
+    public java.math.BigDecimal allo_cash_received;
     public boolean allo_merged;
     public String module_code;
     public Store store;

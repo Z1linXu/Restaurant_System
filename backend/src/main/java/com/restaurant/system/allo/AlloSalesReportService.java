@@ -45,7 +45,14 @@ public class AlloSalesReportService {
         result.put("timezone",stores.findById(store).orElseThrow().timezone);result.put("generated_at",Instant.now().toString());
         result.put("gross",AlloMoney.cents(gross));result.put("discount",AlloMoney.cents(discount));result.put("net",AlloMoney.cents(net));
         result.put("tax",AlloMoney.cents(tax));result.put("total",AlloMoney.cents(total));result.put("order_count",eligible.size());
-        var payments=checkoutLedger.summary(store,date,date.equals(sales.today(store)));
+        var coupons=sales.couponShares(eligible);
+        BigDecimal couponDiscount=coupons.values().stream().reduce(BigDecimal.ZERO,BigDecimal::add);
+        result.put("coupon_discount",AlloMoney.cents(couponDiscount));
+        result.put("coupon_orders",coupons.size());
+        result.put("other_discount",AlloMoney.cents(discount.subtract(couponDiscount)));
+        boolean carryOver=date.equals(sales.today(store));
+        var payments=checkoutLedger.summary(store,date,carryOver);
+        result.put("reconciliation",checkoutLedger.reconcile(store,date,carryOver,total,payments));
         result.put("payments",payments);
         result.put("collected",AlloMoney.cents(((BigDecimal)payments.get("card_amount")).add((BigDecimal)payments.get("cash_amount"))));
         result.put("collected_note","刷卡和现金按收款营业日合计，金额含税，小费在刷卡机核对。");
@@ -53,6 +60,7 @@ public class AlloSalesReportService {
         result.put("takeout",Map.of("count",takeoutCount,"total",AlloMoney.cents(takeout)));result.put("uber_eats","未接入");
         result.put("adjustments", db.queryForList("""
             select a.*, to_char(a.created_at, 'YYYY-MM-DD HH24:MI:SS') as display_time,
+                   (a.after_snapshot::jsonb->>'total')::numeric-(a.before_snapshot::jsonb->>'total')::numeric as due_delta,
                    o.order_no, o.table_no, o.pickup_no, o.order_type
             from allo_order_adjustments a join orders o on o.id=a.order_id
             where a.store_id=? and a.business_date=? order by a.id
@@ -109,12 +117,17 @@ public class AlloSalesReportService {
             for(var n:nodes)b.append(n.path("name").asText()).append(" x").append(n.path("quantity").asInt()).append("\n");return b.toString();
         }catch(Exception e){throw new BusinessException("REPORT_ADJUSTMENT_INVALID");}
     }
+    private static String location(Map<String,Object> row) {
+        return Objects.toString(row.get("table_no"),Objects.toString(row.get("pickup_no"),"#"+row.get("id")));
+    }
     private static String action(String code) {
         return switch (code) {
             case "VOID_ORDER" -> "作废整单";
             case "VOID_ITEMS" -> "作废菜品或加料";
             case "DISCOUNT" -> "应用折扣";
             case "REMOVE_DISCOUNT" -> "取消折扣";
+            case "ITEM_HALF_OFF" -> "单品半价";
+            case "REMOVE_ITEM_HALF_OFF" -> "取消单品半价";
             case "APPLY_COUPON" -> "应用 Coupon";
             case "REMOVE_COUPON" -> "取消 Coupon";
             case "TAKEOUT_REPAIR" -> "外带完成修复";
@@ -128,24 +141,59 @@ public class AlloSalesReportService {
     public static String render(Map<String,Object> d) {
         var b = new StringBuilder("Allo Nouilles\n");
         b.append(d.get("business_date")).append("\n--------------------------------\n");
-        for(String[] field:new String[][]{{"Gross Sales","gross"},{"Discounts","discount"},{"Net Sales","net"},{"Taxes","tax"},{"Total incl. Tax","total"},{"Amount Collected","collected"}})
-            b.append(field[0]).append(": $").append(d.get(field[1])).append("\n");
+        b.append("销售汇总\nGross Sales: $").append(d.get("gross"))
+            .append("\nDiscounts: $").append(d.get("discount")).append('\n');
+        if (d.containsKey("coupon_discount")) {
+            b.append("  其中 Coupon: ").append(d.get("coupon_orders")).append(" / $").append(d.get("coupon_discount"))
+                .append("\n  其他折扣: $").append(d.get("other_discount")).append('\n');
+        }
+        b.append("Net Sales: $").append(d.get("net")).append("\nTaxes: $").append(d.get("tax"))
+            .append("\nTotal incl. Tax: $").append(d.get("total")).append("\n--------------------------------\n");
         if (d.get("payments") instanceof Map<?,?> p) {
             b.append("Payment Summary / 收款汇总\n");
             b.append("Card / 刷卡: ").append(p.get("card_count")).append(" / $").append(reportMoney(p,"card_amount")).append('\n');
             b.append("Cash / 现金: ").append(p.get("cash_count")).append(" / $").append(reportMoney(p,"cash_amount")).append('\n');
+            if (p.containsKey("cash_rounding"))
+                b.append("Cash rounding / 现金取整: $").append(reportMoney(p,"cash_rounding")).append('\n');
+            b.append("Amount Collected: $").append(d.get("collected")).append("\n收款为含税净额，已扣退款，不含小费\n");
             for (String tender : List.of("card","cash")) {
                 if (p.get(tender+"_refund_count") instanceof Number count && count.longValue()>0)
                     b.append(tender.equals("card") ? "Card refunds / 刷卡退款: " : "Cash refunds / 现金退款: ")
                         .append(count).append(" / $").append(reportMoney(p,tender+"_refunded")).append('\n');
             }
-            b.append("Coupon / 优惠: ").append(p.get("coupon_count")).append(" / $").append(reportMoney(p,"coupon_amount")).append('\n');
+            if (!d.containsKey("coupon_discount"))
+                b.append("Coupon / 优惠: ").append(p.get("coupon_count")).append(" / $").append(reportMoney(p,"coupon_amount")).append('\n');
             b.append("Zero / 零元结清: ").append(p.get("zero_count")).append('\n');
             b.append("Pending / 待登记: ").append(((List<?>)p.get("pending")).size()).append(" / $").append(reportMoney(p,"pending_amount")).append('\n');
             if (((Number)p.get("legacy_count")).longValue()>0)
                 b.append("历史未记录方式: ").append(p.get("legacy_count")).append(" / $").append(reportMoney(p,"legacy_amount")).append('\n');
-            b.append("收款含税 不含小费\n");
-        } else b.append("按门店规则记账，未按现金/银行卡核对\n");
+        } else b.append("Amount Collected: $").append(d.get("collected")).append("\n按门店规则记账，未按现金/银行卡核对\n");
+        if (d.get("reconciliation") instanceof Map<?,?> r) {
+            b.append("--------------------------------\n对账结果\n");
+            var transfers = (List<Map<String,Object>>)r.get("transfers");
+            for (var row : transfers) {
+                boolean eventToday = d.get("business_date").toString().equals(row.get("event_date").toString());
+                b.append(eventToday ? "他日订单 " : "他日收退 ")
+                    .append(row.get(eventToday ? "sale_date" : "event_date")).append(' ')
+                    .append(location(row)).append(" $").append(reportMoney(row,"amount")).append('\n');
+            }
+            if (r.containsKey("sale_rounding") && d.get("payments") instanceof Map<?,?> p &&
+                    !reportMoney(r,"sale_rounding").equals(reportMoney(p,"cash_rounding")))
+                b.append("本日销售取整: $").append(reportMoney(r,"sale_rounding")).append('\n');
+            b.append("当日应收净额: $").append(reportMoney(r,"expected"))
+                .append("\n登记实收: $").append(d.get("collected"))
+                .append("\n实收减应收: $").append(reportMoney(r,"difference")).append('\n');
+            var open=(List<Map<String,Object>>)r.get("open");
+            b.append("待核对订单: ").append(open.size()).append(" 单\n");
+            for (var row : open) {
+                var delta = ((BigDecimal)row.get("received")).subtract((BigDecimal)row.get("due"));
+                b.append(row.get("sale_date")).append(' ').append(location(row)).append(' ')
+                    .append(row.get("submitted_at").toString(),11,16).append('\n')
+                    .append(row.get("method")==null ? "待登记" : delta.signum()>0 ? "登记多于应收" : "待补收")
+                    .append(" $").append(AlloMoney.cents(delta.abs())).append('\n');
+            }
+            b.append("--------------------------------\n");
+        }
         for(String channel:List.of("dine_in","takeout")){var c=(Map<String,Object>)d.get(channel);b.append(channel).append(": ").append(c.get("count")).append(" / $").append(c.get("total")).append("\n");}
         b.append("Uber Eats: 未接入\nVoided orders: ").append(d.get("voided_orders")).append("\n");
         b.append("Voided quantity: ").append(d.get("voided_quantity")).append("\nVoided gross: $").append(d.get("voided_gross")).append("\n");
@@ -158,7 +206,7 @@ public class AlloSalesReportService {
             if (location != null) b.append(" / ").append(location);
             b.append("\n").append(action(adjustment.get("action").toString())).append("\n")
                 .append(changes(adjustment.get("item_changes").toString()))
-                .append("已收调整: $").append(adjustment.get("collected_delta")).append("\n");
+                .append(adjustment.get("due_delta")==null ? "" : "应收变化: $"+reportMoney(adjustment,"due_delta")+"\n");
         }
         return b.toString();
     }

@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { useLocale } from '../../i18n/useLocale'
-import { money, notifySalesChanged, salesApi, type CheckoutRequest, type FinancialDetail, type Outstanding, type Preset, type Tender } from './alloSalesService'
+import { money, signedMoney, notifySalesChanged, salesApi, type CheckoutRequest, type FinancialDetail, type Outstanding, type Preset, type Tender } from './alloSalesService'
 
 const button = 'min-h-12 rounded-2xl border bg-white px-4 py-3 font-bold disabled:opacity-50'
 const primary = 'min-h-14 rounded-2xl bg-[var(--primary)] px-5 py-3 font-bold text-white disabled:opacity-50'
 export type CheckoutTarget = {id: number; label: string; pickup: boolean}
 type Choice = Pick<CheckoutRequest, 'coupon' | 'remove_coupon'>
-type Quote = {total: number; tax: number; order_discount: number; discount_name: string | null}
+type Quote = {total: number; cash_total?: number; tax: number; order_discount: number; discount_name: string | null}
 
 export function pendingTarget(order: Outstanding): CheckoutTarget {
   return {id: order.id, label: order.pickup_no || order.table_no || '#' + order.id, pickup: order.order_type !== 'dine_in'}
@@ -90,7 +90,7 @@ export function AlloCheckout({store, target, onClose, onPaid}: {
       if (!current) return
       if (data.payment?.method) { notifySalesChanged(); onSuccess.current(data); return }
       retry.current = null
-      setDetail(data); setQuote({total:data.amounts.total,tax:data.amounts.tax,order_discount:data.order_discount_amount ?? 0,discount_name:data.order.discount_name})
+      setDetail(data); setQuote({total:data.amounts.total,cash_total:data.cash_total,tax:data.amounts.tax,order_discount:data.order_discount_amount ?? 0,discount_name:data.order.discount_name})
       setCoupons(presets.filter(p=>p.enabled))
       if (data.amounts.total === 0) void run(() => send(requestFor(data,'ZERO',0,{})))
     }).catch(e=>{if(current) showError(e)})
@@ -120,6 +120,12 @@ export function AlloCheckout({store, target, onClose, onPaid}: {
         <div className="flex justify-between text-stone-700"><span>{label({zh:'税费',en:'Tax',fr:'Taxes'})}</span>{money(quote.tax)}</div>
         {quote.discount_name && <div className="flex justify-between text-red-900"><span>{quote.discount_name}</span>−{money(quote.order_discount)}</div>}
         <div className="flex justify-between border-t pt-3 text-2xl font-black"><span>{label({zh:'含税应收',en:'Total due',fr:'Total à payer'})}</span>{money(quote.total)}</div>
+        {quote.cash_total != null && quote.cash_total !== quote.total && (
+          <div className="flex justify-between text-stone-700">
+            <span>{label({zh:'现金取整',en:'Cash rounding',fr:'Arrondi en espèces'})}</span>
+            <span>{signedMoney(quote.cash_total - quote.total)}</span>
+          </div>
+        )}
       </div>}
       {error && <div role="alert" className="my-3 space-y-2 text-red-900"><p>{error}</p>
         {retry.current && <button className={button} disabled={busy} onClick={()=>void run(()=>send(retry.current!))}>{label({zh:'重试本次登记',en:'Retry this payment',fr:'Réessayer cet encaissement'})}</button>}
@@ -136,7 +142,9 @@ export function AlloCheckout({store, target, onClose, onPaid}: {
         </div>}
         {quote.total>0 && <div className="grid grid-cols-2 gap-2">{(['CARD','CASH'] as const).map(method=><button key={method} disabled={locked}
           className={method==='CARD'?primary:button} onClick={()=>void run(()=>send(requestFor(detail,method,quote.total,choice)))}>
-          {method==='CARD'?label({zh:'刷卡已收',en:'Paid by card',fr:'Payé par carte'}):label({zh:'现金已收',en:'Paid in cash',fr:'Payé comptant'})}</button>)}</div>}
+          {method==='CARD'?label({zh:'刷卡已收',en:'Paid by card',fr:'Payé par carte'}):label({zh:'现金已收',en:'Paid in cash',fr:'Payé comptant'})}
+          <span className="block text-xl tabular-nums">{money(method==='CASH' ? quote.cash_total ?? quote.total : quote.total)}</span>
+        </button>)}</div>}
       </div>}
       {(!detail&&!error || busy) && <p role="status" className="mt-3">{label({zh:'处理中…',en:'Processing…',fr:'Traitement…'})}</p>}
     </section>

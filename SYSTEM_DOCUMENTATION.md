@@ -9991,3 +9991,13 @@ their existing reprint path. See [API contract](doc/API.md#allô-promotions-and-
 Allô staff open Finish on the table or choose an outstanding pickup on the frontdesk board. They register cash or card for the tax-inclusive balance. Existing Order coupons are available at checkout. A full discount settles immediately. A completed takeout stays available for collection across dates. POS records the actual collection date in the Store's timezone, and card-terminal tips stay with the terminal. Checkout does not send a second kitchen order.
 
 The Order detail exposes recorded tender, operator, same-day correction and actual refunds or additional collections. Payment events drive the Sales Overview and its frozen printed snapshot. [Checkout API contract](doc/API.md#allô-frontdesk-checkout-v49).
+
+### Allô Past Order and reconciliation
+
+When a guest already paid the discounted price, a versioned same-day Past Order discount edit also corrects the recorded CARD or CASH amount. The original settlement and payment day remain intact. The checkout ledger records a signed CORRECT delta with a reserved server key and reports the history action as AMEND. A price correction never calls a card terminal, records a refund, reopens an order or triggers kitchen printing. Finish remains unchanged. Prior discrepancies, actual refunds and legacy payment history remain available for separate review. The bundled workflow requires Allô APK 1.5.0.
+
+Sales Overview and newly generated report snapshots separate sales, discount types, registered takings, real refunds, transfers between business dates and unresolved orders. Previously generated reports and original tickets remain frozen. Staff can explicitly print an updated customer receipt from order detail. Allô analytics reads overlay changed or missing sales days within one database snapshot and refresh while visible. [Adjustment and reconciliation contract](doc/API.md#allô-past-order-and-reconciliation-v50-apk-150).
+
+### Allô cash rounding
+
+V50 adds nullable cash rounding on the checkout and a signed adjustment on each payment event. The bill, discount, tax and sales analytics retain exact cents. A cash payment rounds the final tax-inclusive total once to the nearest five cents. The checkout buttons display both amounts before staff register the tender. A subsequent Past Order correction uses the original method and reapplies rounding. A refund or top-up records only actual cash movement. Payment summaries and manual final customer receipts disclose rounding separately. Existing cash history stays at its recorded value. Allô Pad 1.5.0 (10) displays the rounded balance. See the [cash API contract](doc/API.md#allô-cash-totals-v50).

@@ -28,10 +28,15 @@ public class AlloSalesService {
                              List<VoidLine> items, String discount_type, BigDecimal discount_value,
                              String discount_name, String reason,
                              @JsonInclude(JsonInclude.Include.NON_NULL) List<VoidAddon> addons,
-                             @JsonInclude(JsonInclude.Include.NON_NULL) CouponChoice coupon) {}
-    public record Preset(Long id, String name, String discount_type, BigDecimal value, Boolean enabled, Integer revision) {}
+                             @JsonInclude(JsonInclude.Include.NON_NULL) CouponChoice coupon,
+                             @JsonInclude(JsonInclude.Include.NON_NULL) Integer expected_payment_version) {}
+    private static final Set<String> PRICE_EDITS = Set.of("DISCOUNT","REMOVE_DISCOUNT","APPLY_COUPON",
+        "REMOVE_COUPON","ITEM_HALF_OFF","REMOVE_ITEM_HALF_OFF");
     @org.springframework.beans.factory.annotation.Autowired
-    private com.restaurant.system.analytics.service.AnalyticsAggregationService analytics;
+    private com.restaurant.system.common.auth.AuthorizationService auth;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.restaurant.system.modules.StoreModuleAccessEvaluator modules;
+    public record Preset(Long id, String name, String discount_type, BigDecimal value, Boolean enabled, Integer revision) {}
     @jakarta.persistence.PersistenceContext
     private jakarta.persistence.EntityManager entityManager;
     @org.springframework.beans.factory.annotation.Autowired
@@ -71,6 +76,21 @@ public class AlloSalesService {
         var m = AlloMoney.calculate(gross, itemDiscountTotal(lines, byItem), o.discount_type,
             o.discount_value, "completed".equals(o.status));
         o.subtotal_amount=m.gross();o.discount_amount=m.discount();o.tax_amount=m.tax();o.total_amount=m.total();
+    }
+
+    Map<Long,BigDecimal> couponShares(List<Order> orders) {
+        var ids = orders.stream().filter(o -> o.discount_coupon_id != null).map(o -> o.id).toList();
+        if (ids.isEmpty()) return Map.of();
+        var lines = items.findAllByOrderIds(ids);
+        var choices = AlloMoney.optionsByItem(loadOptions(lines));
+        var groups = lines.stream().collect(java.util.stream.Collectors.groupingBy(line -> line.order_id));
+        Map<Long, BigDecimal> shares = new HashMap<>();
+        for (Order order : orders) {
+            if (order.discount_coupon_id == null) continue;
+            BigDecimal itemDiscount = itemDiscountTotal(groups.getOrDefault(order.id, List.of()), choices);
+            shares.put(order.id, AlloMoney.cents(order.discount_amount).subtract(itemDiscount));
+        }
+        return shares;
     }
 
     private BigDecimal itemDiscountTotal(List<OrderItem> lines, Map<Long, List<OrderItemOption>> byItem) {
@@ -171,12 +191,14 @@ public class AlloSalesService {
         var payment = checkoutLedger.payment(id);
         result.put("payment", payment);
         result.put("payment_history", payment != null && payment.get("method") != null ? checkoutLedger.history(id) : List.of());
-        result.put("can_correct_payment", payment != null && ((BigDecimal)payment.get("received")).signum()>0
+        result.put("can_correct_payment", payment != null && AlloMoney.originalAmount(payment).signum()>0
             && today(o.store_id).toString().equals(Objects.toString(payment.get("first_received_on"),"")));
         var amounts = cancelled ? AlloMoney.calculate(BigDecimal.ZERO, null, null, false) : AlloMoney.determined(o);
         var itemDiscount = cancelled ? AlloMoney.cents(null) : itemDiscountTotal(lines, byItem);
         if (payment != null) amounts = withReceived(amounts,payment);
         result.put("amounts", amounts);
+        result.put("cash_total", AlloMoney.cashTotal(amounts.total()));
+        result.put("payment_due", AlloMoney.registeredDue(amounts.total(),payment));
         result.put("item_discount_amount", itemDiscount);
         result.put("order_discount_amount", amounts.discount().subtract(itemDiscount));
         result.put("items", lines.stream().map(i -> itemDetail(i, byItem.getOrDefault(i.id, List.of()), cancelled)).toList());
@@ -220,7 +242,16 @@ public class AlloSalesService {
             || Set.of("draft","cancelled").contains(o.status)) throw conflict("CURRENT_BUSINESS_DAY_ORDER_REQUIRED");
         if(!Objects.equals(o.current_revision == null ? 0 : o.current_revision,r.expected_revision()))throw conflict("ORDER_REVISION_STALE");
         var payment = checkoutLedger.payment(id);
+        if (r.expected_payment_version()!=null && r.expected_payment_version() !=
+                (payment == null ? 0 : ((Number)payment.get("version")).intValue())) throw conflict("CHECKOUT_CHANGED");
         var before = withReceived(AlloMoney.determined(o),payment);
+        // Only correct an already reconciled original tender. Never absorb a void, an outstanding
+        // difference, or an actual refund/top-up into a subsequent discount edit.
+        // A pre-1.5 Pad cannot prove which payment it previewed. Keep its original
+        // order-only semantics even if another Pad collected a pending pickup in between.
+        boolean sync = !checkout && r.expected_payment_version()!=null && r.action()!=null && PRICE_EDITS.contains(r.action()) && "completed".equals(o.status)
+            && payment != null && ("CARD".equals(payment.get("method")) || "CASH".equals(payment.get("method")))
+            && before.collected().compareTo(AlloMoney.registeredDue(before.total(),payment))==0 && !checkoutLedger.hasBalanceEvent(id);
         List<OrderItem> lines = items.findAllByOrderId(id);
         List<OrderItemOption> choices = loadOptions(lines);
         if (preview) {
@@ -287,13 +318,35 @@ public class AlloSalesService {
         recalculate(o, lines, byItem);
         o.current_revision=(o.current_revision==null?0:o.current_revision)+1;o.updated_at=LocalDateTime.now();
         var after=withReceived(AlloMoney.determined(o),payment);
+        if (sync) {
+            after = new AlloMoney.Amounts(after.gross(),after.discount(),after.net(),after.tax(),after.total(),
+                AlloMoney.tenderTotal(after.total(),(String)payment.get("method")));
+        }
+        // A new price can still settle to the exact same nickel after a refund or
+        // a legacy order-only edit. Update the attribution without moving any cash.
+        var afterDue = sync ? after.collected() : AlloMoney.registeredDue(after.total(),payment);
+        boolean roundingOnly = !sync && !checkout && payment != null && payment.get("cash_rounding")!=null
+            && "CASH".equals(payment.get("method")) && after.collected().compareTo(afterDue)==0
+            && AlloMoney.originalAmount(payment).compareTo(after.total())!=0;
+        if (sync || roundingOnly) {
+            var capability = com.restaurant.system.common.auth.Capability.ORDER_COMPLETE;
+            auth.requireForStore(o.store_id, capability);
+            auth.requireOrder(id, capability);
+            modules.requireOperationalCapability(o.store_id, com.restaurant.system.modules.ModuleKeys.ORDERING_POS);
+        }
         var itemDiscountAfter = itemDiscountTotal(lines, byItem);
-        if (preview) return Map.of("before", before, "after", after, "items", changes,
+        if (preview) return Map.of("before", before, "after", after, "items", changes, "sync_tender",sync,
+            "payment_due",afterDue,
             "item_discount_before", itemDiscountBefore, "item_discount_after", itemDiscountAfter,
             "discount_name", Objects.toString(o.discount_name, ""));
         items.saveAll(lines);
         if (!modifiedAddons.isEmpty()) options.saveAll(modifiedAddons);
         orders.saveAndFlush(o);
+        if (sync || roundingOnly) {
+            BigDecimal couponAmount = o.discount_coupon_id == null ? BigDecimal.ZERO : after.discount().subtract(itemDiscountAfter);
+            checkoutLedger.correctDiscount(id, payment, after.total(), after.collected(), couponAmount,
+                o.discount_coupon_id == null ? null : o.discount_name, hash, actorId, actorName);
+        }
         // Mandatory transaction ledger: an insert failure rolls back all item and money writes.
         db.update("""
             insert into allo_order_adjustments(store_id,order_id,business_date,request_key,request_hash,actor_id,actor_name,
@@ -301,7 +354,6 @@ public class AlloSalesService {
             values (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,o.store_id,id,businessDate(o),r.request_key(),hash,actorId,actorName,r.action(),r.reason(),write(beforeSnapshot),write(financialSnapshot(o, itemDiscountAfter)),
             write(changes),after.collected().subtract(before.collected()),o.updated_at);
-        analytics.rebuildForDate(businessDate(o),o.store_id);
         // Queue policy: preserve already-frozen physical intent and lease states. Never reset or reprint.
         // Original operational tasks remain the original production instruction; no cancellation notice or stock replay.
         return detail(id);
@@ -311,7 +363,9 @@ public class AlloSalesService {
         return new AlloMoney.Amounts(m.gross(),m.discount(),m.net(),m.tax(),m.total(),(BigDecimal)payment.get("received"));
     }
     private Map<String,Object> financialSnapshot(Order o, BigDecimal itemDiscount) {
-        var m=withReceived(AlloMoney.determined(o),checkoutLedger.payment(o.id));var snapshot=new LinkedHashMap<String,Object>();
+        var payment=checkoutLedger.payment(o.id);
+        var m=withReceived(AlloMoney.determined(o),payment);var snapshot=new LinkedHashMap<String,Object>();
+        if (payment!=null) snapshot.put("cash_rounding",payment.get("cash_rounding"));
         snapshot.put("gross",m.gross());snapshot.put("discount",m.discount());snapshot.put("net",m.net());snapshot.put("tax",m.tax());snapshot.put("total",m.total());snapshot.put("collected",m.collected());
         var rule=new LinkedHashMap<String,Object>();rule.put("type",o.discount_type);rule.put("value",o.discount_value);rule.put("name",o.discount_name);
         rule.put("coupon_id", o.discount_coupon_id);

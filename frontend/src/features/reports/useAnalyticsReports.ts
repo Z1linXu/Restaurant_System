@@ -14,7 +14,7 @@ export interface ReportStoreOption {
 }
 
 export function useAnalyticsReports() {
-  const { storeId } = useCurrentStore()
+  const { storeId, storeCode } = useCurrentStore()
   const [overview, setOverview] = useState<PlatformAdminOverview | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -62,10 +62,12 @@ export function useAnalyticsReports() {
     if (selectedRange !== 'custom' || (customStartDate && customEndDate)) {
       return
     }
-    const today = new Date().toISOString().slice(0, 10)
+    const today = storeCode === 'ALLO_NOUILLES_TEST'
+      ? new Intl.DateTimeFormat('sv-SE', {timeZone:'America/Toronto'}).format(new Date())
+      : new Date().toISOString().slice(0, 10)
     setCustomStartDate(today)
     setCustomEndDate(today)
-  }, [selectedRange, customEndDate, customStartDate])
+  }, [selectedRange, customEndDate, customStartDate, storeCode])
 
   useEffect(() => {
     if (!overview) {
@@ -75,8 +77,13 @@ export function useAnalyticsReports() {
       return
     }
 
-    const loadSummaries = async () => {
-      setLoading(true)
+    const live = storeCode === 'ALLO_NOUILLES_TEST'
+    const cache = live ? 'no-store' : 'default'
+    let active = true
+    let generation = 0
+    const loadSummaries = async (silent = false) => {
+      const request = ++generation
+      if (!silent) setLoading(true)
       setError(null)
       try {
         const currentQuery = toReportQuery({
@@ -95,22 +102,35 @@ export function useAnalyticsReports() {
         })
 
         const [current, previous] = await Promise.all([
-          fetchAnalyticsSummaries(currentQuery),
-          compareEnabled ? fetchAnalyticsSummaries(previousQuery) : Promise.resolve(null),
+          fetchAnalyticsSummaries(currentQuery, cache),
+          compareEnabled ? fetchAnalyticsSummaries(previousQuery, cache) : Promise.resolve(null),
         ])
+        if (!active || generation !== request) return
         setCurrentSummary(current)
         setPreviousSummary(previous)
       } catch (loadError) {
+        if (!active || generation !== request) return
         setError(loadError instanceof Error ? loadError.message : 'Failed to load analytics summaries')
         setCurrentSummary(null)
         setPreviousSummary(null)
       } finally {
-        setLoading(false)
+        if (active && generation === request) setLoading(false)
       }
     }
 
     void loadSummaries()
-  }, [compareEnabled, customEndDate, customStartDate, organizationId, overview, selectedRange, selectedStoreId])
+    if (!live) return () => { active = false }
+    const refresh = () => { if (!document.hidden) void loadSummaries(true) }
+    const timer = window.setInterval(refresh, 30000)
+    window.addEventListener('allo-sales-changed', refresh)
+    window.addEventListener('focus', refresh)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+      window.removeEventListener('allo-sales-changed', refresh)
+      window.removeEventListener('focus', refresh)
+    }
+  }, [compareEnabled, customEndDate, customStartDate, organizationId, overview, selectedRange, selectedStoreId, storeCode])
 
   return {
     organizationId,

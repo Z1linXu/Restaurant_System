@@ -106,6 +106,9 @@ public class PrintDispatcherServiceImpl implements PrintDispatcherService {
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     private com.restaurant.system.delivery.ReceiptContextService receiptContexts;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.restaurant.system.allo.AlloCheckoutLedger alloCheckoutLedger;
+
     public PrintDispatcherServiceImpl(
         PrinterConfigService printerConfigService,
         PrinterConfigRepository printerConfigRepository,
@@ -1230,6 +1233,13 @@ public class PrintDispatcherServiceImpl implements PrintDispatcherService {
         request.printing_rules = ruleContext;
         boolean currentReprint = request.allo_current && com.restaurant.system.printing.service.ManualReprintService.currentIntent() != null;
         if (currentReprint) {
+            if (PrintModuleCode.FRONTDESK_RECEIPT.equals(moduleCode) && "completed".equals(order.status)) {
+                var payment = alloCheckoutLedger.payment(order.id);
+                if (payment != null && "CASH".equals(payment.get("method")) && payment.get("cash_rounding") != null) {
+                    request.allo_cash_rounding = (java.math.BigDecimal)payment.get("cash_rounding");
+                    request.allo_cash_received = (java.math.BigDecimal)payment.get("received");
+                }
+            }
             request.order_items = com.restaurant.system.allo.AlloMoney.effectiveItems(orderItems, orderItemOptions);
             request.order_item_options = com.restaurant.system.allo.AlloMoney.effectiveOptions(orderItems, orderItemOptions);
             var quantities = request.order_items.stream().collect(java.util.stream.Collectors.toMap(i->i.id,i->i.quantity));

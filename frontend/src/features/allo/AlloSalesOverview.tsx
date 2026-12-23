@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useCurrentStore } from '../store/useStoreContext'
-import { salesApi, money, type Overview } from './alloSalesService'
+import { salesApi, money, signedMoney, type Overview } from './alloSalesService'
+import { AlloOrderActions } from './AlloOrderActions'
 import { AdjustmentHistory } from './AlloOrderDetails'
 import { AlloRecentOrders } from './AlloRecentOrders'
 import { AlloCheckout, pendingTarget, type CheckoutTarget } from './AlloCheckout'
@@ -32,19 +33,22 @@ function DailyOverview({ store, onHistory }: { store: number; onHistory: () => v
   const [snapshot, setSnapshot] = useState<Overview | null>(null)
   const [error, setError] = useState('')
   const [status, setStatus] = useState('')
+  const [review,setReview] = useState<number | null>(null)
   const [checkout,setCheckout]=useState<CheckoutTarget|null>(null)
   const [busy, setBusy] = useState(false)
   const key = useRef<string | null>(null)
   const inFlight = useRef(false)
   const scope = useRef(0)
+  const latest = useRef(0)
   const stop = useRef<(() => void) | null>(null)
   const query = date ? '?date=' + encodeURIComponent(date) : ''
 
   async function load() {
     const generation = scope.current
+    const sequence = ++latest.current
     try {
       const overview = await salesApi<Overview>(store, '/overview' + query)
-      if (generation === scope.current) setData(overview)
+      if (generation === scope.current && sequence === latest.current) setData(overview)
     } catch (failure) {
       if (generation === scope.current) setError(String(failure))
     }
@@ -117,6 +121,7 @@ function DailyOverview({ store, onHistory }: { store: number; onHistory: () => v
   }
 
   const report = snapshot ?? data
+  const check = report?.reconciliation
   return (
     <section className="space-y-5 p-4">
       <header className="flex flex-wrap items-center justify-between gap-3">
@@ -140,20 +145,60 @@ function DailyOverview({ store, onHistory }: { store: number; onHistory: () => v
             {(Object.keys(labels) as (keyof typeof labels)[]).map(field => (
               <article key={field} className="rounded-2xl bg-white p-5 shadow-sm">
                 <p>{labels[field]}</p><strong className="mt-3 block text-3xl">{money(report[field])}</strong>
+                {field==='discount' && report.coupon_discount != null && (
+                  <p className="mt-2 text-sm">其中 Coupon {money(report.coupon_discount)} · 其他折扣 {money(report.other_discount)}</p>
+                )}
               </article>
             ))}
           </div>
-          <p>{report.collected_note}</p>
+          {check && <section className="space-y-3 rounded-2xl bg-white p-5" aria-label="对账结果">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="text-xl font-black">对账结果 · {report.business_date}</h2>
+              <strong className={check.difference===0 ? 'text-emerald-800' : 'text-red-800'}>
+                {check.difference===0 ? '当日总额相符' : check.difference>0 ? '登记多于应收' : '登记少于应收'}
+                {check.difference!==0 && ' '+money(Math.abs(check.difference))}
+              </strong>
+            </div>
+            {check.sale_rounding != null && check.sale_rounding !== report.payments?.cash_rounding &&
+              <p>本日销售取整 {signedMoney(check.sale_rounding)} · 依订单日期计算</p>}
+            <p>当日应收净额 {money(check.expected)}　登记实收 {money(report.collected)}</p>
+            {(report.payments?.legacy_count ?? 0)>0 && <p>旧单未记录收款方式，已从当日应收净额中剔除。</p>}
+            {check.transfers.length>0 && <div className="rounded-xl bg-stone-50 p-3">
+              <h3 className="font-bold">跨日收款及退款 · 已计入对应日期</h3>
+              {check.transfers.map(row => (
+                <button key={row.id+'-'+row.event_date} disabled={!!snapshot} onClick={()=>setReview(row.id)}
+                  className="block min-h-12 text-left font-semibold">
+                  {row.sale_date} {row.table_no || row.pickup_no || '#'+row.id} · {row.event_date}
+                  {row.amount < 0 ? ' 退款 ' : ' 收款 '}{money(Math.abs(row.amount))}
+                </button>))}
+            </div>}
+            <h3 className="font-bold">待核对订单 · {check.open.length} 单</h3>
+            <div className="grid gap-2 md:grid-cols-2">
+              {check.open.map(row => (
+                <button key={row.id} disabled={!!snapshot} className="min-h-14 rounded-xl border border-amber-300 bg-amber-50 p-3 text-left"
+                  onClick={()=>row.method ? setReview(row.id) : setCheckout(pendingTarget({...row,total_amount:row.due}))}>
+                  <strong>{row.table_no || row.pickup_no || '#'+row.id} · {row.sale_date} {row.submitted_at.slice(11,16)}</strong>
+                  <span className="ml-2">{row.status==='cancelled' ? '已作废' : ''}</span>
+                  <span className="block font-semibold text-red-900">
+                    {!row.method ? '待登记' : row.received>row.due ? '核对退款' : '待补收'} {money(Math.abs(row.received-row.due))}
+                  </span>
+                  {row.method && <span>应收 {money(row.due)} · 登记 {money(row.received)}</span>}
+                </button>))}
+            </div>
+            {!!check.open.length && <p className="text-sm text-stone-600">按订单日期列出。往日未处理的订单不重复计入今天应收。</p>}
+          </section>}
+          <p>{report.collected_note} 已扣除下列退款。</p>
           {report.payments && <div className="space-y-2 rounded-2xl bg-white p-5">
             <h2 className="text-xl font-black">Payment Summary / 收款汇总</h2>
             <p>Card / 刷卡 · {report.payments.card_count} 单 · {money(report.payments.card_amount)}</p>
             <p>Cash / 现金 · {report.payments.cash_count} 单 · {money(report.payments.cash_amount)}</p>
+            {report.payments.cash_rounding != null && <p>现金取整 {signedMoney(report.payments.cash_rounding)} · 已计入现金实收</p>}
             {!!report.payments.card_refund_count && <p>其中刷卡退款 · {report.payments.card_refund_count} 笔 · {money(report.payments.card_refunded ?? 0)}</p>}
             {!!report.payments.cash_refund_count && <p>其中现金退款 · {report.payments.cash_refund_count} 笔 · {money(report.payments.cash_refunded ?? 0)}</p>}
-            <p>Coupon / 优惠 · {report.payments.coupon_count} 单 · {money(report.payments.coupon_amount)}</p>
+            {report.coupon_discount == null && <p>Coupon / 优惠 · {report.payments.coupon_count} 单 · {money(report.payments.coupon_amount)}</p>}
             <p>零元结清 · {report.payments.zero_count} 单</p>
             <p>待登记 · {report.payments.pending.length} 单 · {money(report.payments.pending_amount)}</p>
-            {!snapshot && report.payments.pending.map(row=><button key={row.id} className={secondary} onClick={()=>setCheckout(pendingTarget(row))}>
+            {!snapshot && !check && report.payments.pending.map(row=><button key={row.id} className={secondary} onClick={()=>setCheckout(pendingTarget(row))}>
               {pendingTarget(row).label} · {money(row.total_amount)} · 收款</button>)}
             {report.payments.legacy_count>0 && <p>历史未记录收款方式 · {report.payments.legacy_count} 单 · {money(report.payments.legacy_amount)}</p>}
           </div>}
@@ -177,6 +222,8 @@ function DailyOverview({ store, onHistory }: { store: number; onHistory: () => v
           )}
         </>
       )}
+      {review!=null && <AlloOrderActions key={review} store={store} id={review}
+        onClose={()=>{setReview(null);void load()}} onChanged={()=>void load()} />}
       {checkout && <AlloCheckout key={checkout.id} store={store} target={checkout} onClose={()=>setCheckout(null)} onPaid={()=>{setCheckout(null);void load()}}/>}
     </section>
   )

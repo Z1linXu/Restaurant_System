@@ -14,6 +14,26 @@ public final class AlloMoney {
     public record Amounts(BigDecimal gross, BigDecimal discount, BigDecimal net, BigDecimal tax,
                           BigDecimal total, BigDecimal collected) {}
     public static BigDecimal cents(BigDecimal n) { return (n == null ? BigDecimal.ZERO : n).setScale(2, RoundingMode.HALF_UP); }
+    private static final BigDecimal NICKEL = new BigDecimal("0.05");
+
+    /** Round the whole tax-inclusive bill once, never a line, tax or discount. */
+    public static BigDecimal cashTotal(BigDecimal total) {
+        return cents(total).divide(NICKEL, 0, RoundingMode.HALF_UP).multiply(NICKEL);
+    }
+
+    public static BigDecimal tenderTotal(BigDecimal total, String method) {
+        return "CASH".equals(method) ? cashTotal(total) : cents(total);
+    }
+
+    public static BigDecimal registeredDue(BigDecimal total, Map<String,Object> payment) {
+        return payment != null && payment.get("cash_rounding") != null && "CASH".equals(payment.get("method"))
+            ? cashTotal(total) : cents(total);
+    }
+
+    public static BigDecimal originalAmount(Map<String,Object> payment) {
+        return ((BigDecimal)payment.get("received")).subtract(cents((BigDecimal)payment.get("cash_rounding")));
+    }
+
     public static int effectiveQuantity(OrderItem i) {
         return "cancelled".equals(i.status) ? 0 : Math.max(0, i.quantity - (i.voided_quantity == null ? 0 : i.voided_quantity));
     }

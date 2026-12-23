@@ -20,7 +20,12 @@ import org.springframework.web.server.ResponseStatusException;
 public class AlloCheckoutService {
     public record Request(String request_key, Integer expected_revision, Integer payment_version, String action,
                           String method, BigDecimal expected_total, AlloSalesService.CouponChoice coupon, boolean remove_coupon) {}
-    public record Quote(BigDecimal total, BigDecimal tax, BigDecimal order_discount, String discount_name) {}
+    public record Quote(BigDecimal total, BigDecimal tax, BigDecimal order_discount, String discount_name,
+                        BigDecimal cash_total) {
+        Quote(BigDecimal total, BigDecimal tax, BigDecimal orderDiscount, String name) {
+            this(total,tax,orderDiscount,name,AlloMoney.cashTotal(total));
+        }
+    }
     private static final Set<String> ACTIVE = Set.of("submitted","preparing","ready");
     private final OrderRepository orders;
     private final OrderService lifecycle;
@@ -58,7 +63,7 @@ public class AlloCheckoutService {
         if(req.coupon()!=null && req.remove_coupon()) throw conflict("CHECKOUT_COUPON_INVALID");
         if(req.coupon()==null && !req.remove_coupon()) return null;
         return new AlloSalesService.Adjustment(UUID.randomUUID().toString(),req.expected_revision(),
-            req.remove_coupon()?"REMOVE_COUPON":"APPLY_COUPON",null,null,null,null,"Checkout",null,req.coupon());
+            req.remove_coupon()?"REMOVE_COUPON":"APPLY_COUPON",null,null,null,null,"Checkout",null,req.coupon(),null);
     }
 
     @Transactional(readOnly=true)
@@ -98,41 +103,52 @@ public class AlloCheckoutService {
         var when=Timestamp.from(now);
         BigDecimal before=p==null ? BigDecimal.ZERO : (BigDecimal)p.get("received");
         String old=p==null ? null : (String)p.get("method");
+        BigDecimal priorRounding = p == null ? BigDecimal.ZERO : AlloMoney.cents((BigDecimal)p.get("cash_rounding"));
+        BigDecimal base;
         BigDecimal after;
         if("SETTLE".equals(req.action())) {
             if(!trackedOrOpenDineIn(o,p)) throw conflict("CHECKOUT_NOT_PENDING");
             ledger.track(id);
             var change=adjustment(req);
             if(change!=null) sales.checkoutCoupon(id,change,actor.userId(),name,false);
-            after=due(o);
-            if(after.compareTo(req.expected_total())!=0) throw conflict("CHECKOUT_AMOUNT_CHANGED");
-            if(after.signum()==0 ? !"ZERO".equals(req.method()) : !cashOrCard(req.method())) throw conflict("CHECKOUT_METHOD_INVALID");
+            base=due(o);
+            if(base.compareTo(req.expected_total())!=0) throw conflict("CHECKOUT_AMOUNT_CHANGED");
+            if(base.signum()==0 ? !"ZERO".equals(req.method()) : !cashOrCard(req.method())) throw conflict("CHECKOUT_METHOD_INVALID");
+            after=AlloMoney.tenderTotal(base,req.method());
             if(!"completed".equals(o.status)) lifecycle.completeOrder(id);
             var couponAmount=o.discount_coupon_id==null ? BigDecimal.ZERO : (BigDecimal)sales.detail(id).get("order_discount_amount");
             db.update("""
-                update allo_checkouts set method=?,received=?,payment_date=?,paid_at=?,actor_name=?,coupon_amount=?,coupon_name=?,version=1
+                update allo_checkouts set method=?,received=?,cash_rounding=?,payment_date=?,paid_at=?,actor_name=?,coupon_amount=?,coupon_name=?,version=1
                 where order_id=?
-                """,req.method(),after,date,when,name,couponAmount,o.discount_coupon_id==null?null:o.discount_name,id);
+                """,req.method(),after,"CASH".equals(req.method()) ? after.subtract(base) : null,date,when,name,couponAmount,o.discount_coupon_id==null?null:o.discount_name,id);
         } else {
             if(old==null || req.coupon()!=null || req.remove_coupon() || !cashOrCard(req.method())) throw conflict("CHECKOUT_METHOD_INVALID");
             if(req.expected_total().compareTo(due(o))!=0) throw conflict("CHECKOUT_AMOUNT_CHANGED");
             if("CORRECT".equals(req.action())) {
-                if(before.signum()==0 || !date.toString().equals(Objects.toString(p.get("first_received_on"),""))
+                if(AlloMoney.originalAmount(p).signum()<=0 || !date.toString().equals(Objects.toString(p.get("first_received_on"),""))
                     || !cashOrCard(old) || old.equals(req.method()))
                     throw conflict("CHECKOUT_CORRECTION_INVALID");
-                after=before;
+                // Switch the registered tender, preserving any outstanding real refund.
+                base=AlloMoney.originalAmount(p);
+                after=AlloMoney.tenderTotal(base,req.method());
             } else if("BALANCE".equals(req.action())) {
-                after=due(o);
-                if(after.compareTo(before)==0 || (!"ZERO".equals(old) && !old.equals(req.method()))) throw conflict("CHECKOUT_BALANCE_INVALID");
+                base=due(o);
+                if(!"ZERO".equals(old) && !old.equals(req.method())) throw conflict("CHECKOUT_BALANCE_INVALID");
+                // Existing exact-cent receipts retain their original contract when a
+                // refund is recorded. New cash payments always use nickel totals.
+                after="ZERO".equals(old) ? AlloMoney.tenderTotal(base,req.method()) : AlloMoney.registeredDue(base,p);
+                if(after.compareTo(before)==0 && !("ZERO".equals(old) && base.signum()>0)) throw conflict("CHECKOUT_BALANCE_INVALID");
             } else throw conflict("CHECKOUT_REQUEST_INVALID");
-            db.update("update allo_checkouts set method=?,received=?,version=version+1 where order_id=?",req.method(),after,id);
+            boolean rounded="CASH".equals(req.method()) && (!"CASH".equals(old) || p.get("cash_rounding")!=null);
+            db.update("update allo_checkouts set method=?,received=?,cash_rounding=?,version=version+1 where order_id=?",
+                req.method(),after,rounded ? after.subtract(base) : null,id);
         }
         BigDecimal card=share("CARD",req.method(),after).subtract(share("CARD",old,before));
         BigDecimal cash=share("CASH",req.method(),after).subtract(share("CASH",old,before));
         db.update("""
-            insert into allo_checkout_events(order_id,request_key,request_body,action,method,business_date,recorded_at,actor_id,actor_name,card_delta,cash_delta)
-            values(?,?,?,?,?,?,?,?,?,?,?)
-            """,id,req.request_key(),body,req.action(),req.method(),date,when,actor.userId(),name,card,cash);
+            insert into allo_checkout_events(order_id,request_key,request_body,action,method,business_date,recorded_at,actor_id,actor_name,card_delta,cash_delta,rounding_delta)
+            values(?,?,?,?,?,?,?,?,?,?,?,?)
+            """,id,req.request_key(),body,req.action(),req.method(),date,when,actor.userId(),name,card,cash,after.subtract(base).subtract(priorRounding));
         return sales.detail(id);
     }
 }
